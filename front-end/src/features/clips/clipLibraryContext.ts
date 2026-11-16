@@ -1,0 +1,23 @@
+import { createContext, useContext } from 'react';
+import type { Clip, ClipReview } from '../../domain/types';
+
+// All saved clips (metadata only), shared by the Clips page, the monitor's
+// clip list, the camera table's counts and the sidebar's "not reviewed" count,
+// so a review or delete shows up everywhere at once.
+export interface ClipLibrary {
+  clips: Clip[]; // newest first
+  loading: boolean;
+  error: string | null;
+  pendingCount: number;
+  getBlob: (id: string) => Promise<Blob | null>;
+  review: (id: string, review: ClipReview) => Promise<Clip>;
+  remove: (id: string) => Promise<void>;
+}
+
+export const ClipLibraryContext = createContext<ClipLibrary | null>(null);
+
+export function useClipLibrary(): ClipLibrary {
+  const library = useContext(ClipLibraryContext);
+  if (!library) throw new Error('useClipLibrary needs a ClipLibraryProvider above it');
+  return library;
+}

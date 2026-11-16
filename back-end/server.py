@@ -1,0 +1,612 @@
+"""
+server.py — the dashboard's server: what people pick up in front of the
+cameras, and where they put it, for several cameras at once, around the clock.
+
+    cameras (RTSP / HTTP-MJPEG, or USB on this machine)
+        -> one CameraWorker each (sf_cameras): newest frame, --camera-fps cap
+        -> one GPU engine for all (sf_engine): YOLOv8-pose batched across
+           cameras, ByteTrack per camera
+        -> the item following (sf_cart, shopcart/) beside the engine: when a
+           hand picks something up and puts it down (VideoMAE on SSv2, Hands23),
+           each item followed (cart_follow): its path while held, where it was
+           put down (or put back, paid at a checkout zone, carried out of the
+           picture)
+        -> picture + people + items on the move to every browser that watches,
+           and an H.264 clip on disk of each item's way, the path drawn on it
+           (at most --clip-max-seconds)
+    sensors (sf_sensors): door, motion, EAS gate, shelf weight, temperature;
+        simulated here or sent by a device; a sensor linked to a camera makes
+        it cut a clip when it triggers
+    data (sf_store, sf_sensors): <data-dir>/cameras.json, clips.json, clips/...,
+        sensors.json, sensor_events.jsonl
+
+The browser is only a viewer: closing it changes nothing. Cameras run while
+they are enabled.
+
+Weights ship beside this file (model/: yolov8n-pose.pt and the item models of
+shopcart/cart_vision, downloaded on first use or ahead of time with
+`python shopcart/cart_vision.py --fetch`; --model-dir points elsewhere). The
+action model (VideoMAE) comes from HuggingFace on first use; the hand model
+(Hands23) needs detectron2 and its weights in third_party/ (shopcart/README.md).
+Python 3.12 with the packages in requirements.txt (CUDA torch, ultralytics,
+transformers, PyAV, websockets):
+
+    python -m venv .venv
+    .venv\\Scripts\\pip install -r requirements.txt
+    .venv\\Scripts\\python.exe server.py
+
+NO SIGN-IN YET: anyone who can reach the port can change cameras and delete
+clips. It listens on 127.0.0.1 by default; keep it that way until the server
+checks accounts.
+
+Protocol (WebSocket, JSON text + binary)
+  Requests carry a "requestId"; the answer is
+      {"type":"reply","requestId","ok":true,"data"} | {..."ok":false,"error"}
+  in : list_cameras                      -> [camera + status]   (url has no password)
+       save_camera {camera}              -> camera   (new if no id; "***" keeps the password)
+       list_usb                          -> [{index, name, usedBy}]: cameras on this machine,
+                                            in usb:N order (only listed, none switched on)
+       delete_camera {id}                   clips stay
+       set_camera_zones {id, zones, checkout?}   surface polygons, normalized 0-1 (used with
+                                            --surfaces zones). checkout: floor where items are
+                                            paid; left out = kept
+       watch {cameraIds}                    replaces the set this connection watches
+       list_clips                        -> [clip], newest first
+       get_clip {id}                     -> reply {size, mimeType} followed by ONE binary = the MP4
+       review_clip {id, review, reviewedBy}   review: pending | confirmed | false_alarm
+       delete_clip {id}
+       list_sensors                      -> [sensor + topic, status, triggered, latest, history]
+       save_sensor {sensor}              -> sensor   (type: door|motion|eas_gate|shelf_weight|
+                                            temperature; feed: sim|external; cameraId: clip on trigger)
+       delete_sensor {id} | trigger_sensor {id} (simulated: "Trigger now")
+       list_sensor_events                -> [event], newest first
+       sensor_reading {sensorId, payload}   a device's reading (also without requestId);
+           payload = the MQTT contract {"value", "unit"?, "battery"?, "ts"?}, topic anomaly/sensors/<id>
+  out (pushed):
+       camera_frame {cameraId, frameIndex, timestampMs, boxes, items} + ONE binary JPEG
+           to watchers only, newest only: a slow viewer skips frames, never lags
+       camera_status {cameraId, status}      status: state (connecting|live|error|disabled),
+           error, fps, width, height, recording, lastFrameAt
+       cameras_changed | clip_saved {clip} | clip_changed {clip} | clip_deleted {id}
+       sensor_reading {reading, triggered} | sensor_status {sensorId, status} |
+       sensor_event {event} | sensors_changed
+
+  "Test connection" (one stream, its own session):
+       start_session {source {kind: rtsp|usb, url, cameraId?}} -> session_started {sessionId}
+       stream_frame {frameIndex, timestampMs, boxes, items} + JPEG (read by the server), error {message}
+       set_zones {sessionId, zones, checkout?}, end_session {sessionId}
+
+Box: x1,y1,x2,y2,conf (normalized), trackId, keypoints (17 x [x, y, conf], normalized).
+Clips carry trigger (item | sensor) and items (below, with pickOffsetMs / endOffsetMs
+into the clip).
+
+Item (camera_frame / stream_frame "items"): id, trackId (who took it), state
+(held | placed | returned | paid | gone | lost), certain, pickT / endT (server
+clock, s; endT null while held), path ([[x, y], ...] normalized, at most 80
+points; its last point is the item now while held), end ([x, y] where it
+ended, or null), box (the item's box or null), label (the detector's guess).
+"""
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+import uuid
+from collections import deque
+
+# Clip notes are Vietnamese: a console or log file in another code page must
+# not turn a print into an exception (a clip that never gets announced).
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
+# RTSP over TCP: UDP drops packets on busy networks and smears the picture. Set before
+# anything imports cv2 (sf_cameras below).
+os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+
+import torch  # noqa: E402
+import websockets  # noqa: E402
+
+import sf_cart  # noqa: E402
+import sf_engine  # noqa: E402
+from sf_cameras import CameraWorker, StreamSource, describe, display_jpeg, list_usb_cameras  # noqa: E402
+from sf_sensors import SensorHub, SensorStore  # noqa: E402
+from sf_store import (STREAM_SCHEMES, USB_PATTERN, CameraStore, ClipStore,  # noqa: E402
+                      public_camera, unredact)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MODEL_DIR = os.path.join(HERE, "model")          # pose + item model weights
+OUTBOX_LIMIT = 500           # queued JSON messages per viewer before the oldest go
+RETENTION_EVERY_S = 3600
+
+sessions = {}                # "Test connection" sessions, by id
+
+
+class Sender:
+    """Serializes sends on one socket: a header and its binary must arrive
+    back to back, whoever else is talking."""
+
+    def __init__(self, ws):
+        self.ws = ws
+        self.lock = asyncio.Lock()
+
+    async def json(self, payload):
+        async with self.lock:
+            await self.ws.send(json.dumps(payload))
+
+    async def pair(self, payload, binary):
+        async with self.lock:
+            await self.ws.send(json.dumps(payload))
+            await self.ws.send(binary)
+
+
+class Viewer:
+    """One browser connection: what it watches, and a pump that sends it
+    events in order and camera pictures newest-only."""
+
+    def __init__(self, ws):
+        self.send = Sender(ws)
+        self.watching = set()
+        self.outbox = deque(maxlen=OUTBOX_LIMIT)
+        self.frames = {}             # camera id -> (header, jpeg), newest only
+        self.wake = asyncio.Event()
+        self.task = asyncio.create_task(self._pump())
+
+    def push(self, message):
+        self.outbox.append(message)
+        self.wake.set()
+
+    def offer_frame(self, camera_id, header, jpeg):
+        self.frames[camera_id] = (header, jpeg)
+        self.wake.set()
+
+    async def _pump(self):
+        try:
+            while True:
+                await self.wake.wait()
+                self.wake.clear()
+                while self.outbox:
+                    await self.send.json(self.outbox.popleft())
+                frames, self.frames = self.frames, {}
+                for header, jpeg in frames.values():
+                    await self.send.pair(header, jpeg)
+        except websockets.ConnectionClosed:
+            pass
+
+
+class Hub:
+    """The cameras the server runs, and the browsers watching them."""
+
+    def __init__(self, cameras, clips):
+        self.cameras = cameras
+        self.clips = clips
+        self.workers = {}            # camera id -> CameraWorker
+        self.viewers = set()
+        self.sensors = None          # SensorHub, set in main()
+
+    def sensor_clip(self, camera_id, label, sensor_name):
+        """A linked sensor fired: its camera cuts a clip, if it is running."""
+        worker = self.workers.get(camera_id)
+        return worker.sensor_clip(label, sensor_name) if worker else "camera off"
+
+    # ------------------------------------------------------------ cameras
+    def start_all(self):
+        for camera in self.cameras.all():
+            if camera["enabled"]:
+                self._start(camera)
+
+    def _start(self, camera):
+        print(f"[camera] start {camera['name']} ({describe(camera['url'])})")
+        self.workers[camera["id"]] = CameraWorker(self, camera)
+
+    async def _stop(self, cid):
+        worker = self.workers.pop(cid, None)
+        if worker:
+            print(f"[camera] stop {worker.camera['name']}")
+            await worker.stop()
+
+    async def stop_all(self):
+        for cid in list(self.workers):
+            await self._stop(cid)
+
+    async def apply(self, camera):
+        """Bring the running worker in line with a saved camera."""
+        worker = self.workers.get(camera["id"])
+        if not camera["enabled"]:
+            await self._stop(camera["id"])
+        elif worker is None:
+            self._start(camera)
+        elif worker.camera["url"] != camera["url"]:
+            await self._stop(camera["id"])
+            self._start(camera)
+        else:
+            worker.rename(camera)
+        self.broadcast({"type": "cameras_changed"})
+        if not camera["enabled"]:
+            self.publish_status(camera["id"], self.status_of(camera["id"]))
+
+    def status_of(self, cid):
+        worker = self.workers.get(cid)
+        if worker:
+            return dict(worker.status)
+        return {"state": "disabled", "error": None, "fps": 0.0, "width": None,
+                "height": None, "recording": False, "lastFrameAt": None}
+
+    def view(self, camera):
+        return {**public_camera(camera), "status": self.status_of(camera["id"])}
+
+    def usb_owner(self, url):
+        return next((w.camera for w in self.workers.values() if w.camera["url"] == url), None)
+
+    # ------------------------------------------------------------ fan-out
+    def broadcast(self, message):
+        for viewer in self.viewers:
+            viewer.push(message)
+
+    def publish_frame(self, cid, header, jpeg):
+        for viewer in self.viewers:
+            if cid in viewer.watching:
+                viewer.offer_frame(cid, header, jpeg)
+
+    def publish_status(self, cid, status):
+        self.broadcast({"type": "camera_status", "cameraId": cid, "status": status})
+
+    def clip_saved(self, clip):
+        self.broadcast({"type": "clip_saved", "clip": clip})
+
+    async def expire_clips(self, keep_days):
+        removed = await asyncio.to_thread(self.clips.expire, keep_days)
+        for cid in removed:
+            self.broadcast({"type": "clip_deleted", "id": cid})
+        if removed:
+            print(f"[clips] removed {len(removed)} clip(s) older than {keep_days} days")
+
+
+# ===========================================================================
+# requests
+# ===========================================================================
+class RequestError(Exception):
+    """A request the user can fix; the message goes back as is."""
+
+
+async def handle_request(hub, viewer, msg):
+    kind = msg["type"]
+    if kind == "list_cameras":
+        return [hub.view(c) for c in hub.cameras.all()]
+    if kind == "save_camera":
+        try:
+            camera = hub.cameras.save(msg.get("camera") or {})
+        except ValueError as e:
+            raise RequestError(str(e))
+        await hub.apply(camera)
+        return hub.view(camera)
+    if kind == "delete_camera":
+        await hub._stop(msg.get("id"))
+        hub.cameras.delete(msg.get("id"))
+        hub.sensors.camera_deleted(msg.get("id"))
+        hub.broadcast({"type": "cameras_changed"})
+        return None
+    # ---------- sensors
+    if kind == "list_sensors":
+        return hub.sensors.list()
+    if kind == "list_sensor_events":
+        return hub.sensors.recent_events()
+    if kind in ("save_sensor", "delete_sensor", "trigger_sensor", "sensor_reading"):
+        try:
+            if kind == "save_sensor":
+                return hub.sensors.save(msg.get("sensor") or {})
+            if kind == "delete_sensor":
+                hub.sensors.delete(msg.get("id"))
+                return None
+            if kind == "trigger_sensor":
+                hub.sensors.force_trigger(msg.get("id"))
+                return None
+            return hub.sensors.ingest(msg.get("sensorId"), msg.get("payload"))
+        except ValueError as e:
+            raise RequestError(str(e))
+    if kind == "set_camera_zones":
+        try:
+            zones = sf_engine.parse_zones(msg.get("zones"))
+            checkout = sf_engine.parse_zones(msg["checkout"]) if "checkout" in msg else None
+            camera = hub.cameras.set_zones(msg.get("id"), [z.tolist() for z in zones],
+                                           None if checkout is None else [z.tolist() for z in checkout])
+        except (ValueError, TypeError) as e:
+            raise RequestError(str(e))
+        worker = hub.workers.get(camera["id"])
+        if worker:
+            worker.set_zones(camera["zones"], camera.get("checkoutZones", []))
+        hub.broadcast({"type": "cameras_changed"})
+        return hub.view(camera)
+    if kind == "list_usb":
+        names = await asyncio.to_thread(list_usb_cameras)
+        used = {c["url"]: c["name"] for c in hub.cameras.all() if c["source"] == "usb"}
+        return [{"index": i, "name": n, "usedBy": used.get(f"usb:{i}")} for i, n in enumerate(names)]
+    if kind == "watch":
+        viewer.watching = {str(c) for c in (msg.get("cameraIds") or [])}
+        return sorted(viewer.watching)
+    if kind == "list_clips":
+        return hub.clips.all()
+    if kind == "review_clip":
+        try:
+            clip = hub.clips.review(msg.get("id"), msg.get("review"), msg.get("reviewedBy"))
+        except ValueError as e:
+            raise RequestError(str(e))
+        hub.broadcast({"type": "clip_changed", "clip": clip})
+        return clip
+    if kind == "delete_clip":
+        if hub.clips.delete(msg.get("id")):
+            hub.broadcast({"type": "clip_deleted", "id": msg.get("id")})
+        return None
+    raise RequestError(f"unknown request: {kind}")
+
+
+async def send_clip(hub, viewer, msg):
+    clip = hub.clips.get(msg.get("id"))
+    path = hub.clips.file_path(clip) if clip else None
+    if not path or not os.path.exists(path):
+        await viewer.send.json({"type": "reply", "requestId": msg["requestId"], "ok": False,
+                                "error": "The video file is missing on the server."})
+        return
+    data = await asyncio.to_thread(lambda: open(path, "rb").read())
+    await viewer.send.pair({"type": "reply", "requestId": msg["requestId"], "ok": True,
+                            "data": {"size": len(data), "mimeType": clip["mimeType"]}}, data)
+
+
+# ===========================================================================
+# "Test connection": one stream, read by the server, on its own session
+# ===========================================================================
+async def pump_stream(send, sess, source):
+    """A server-read test stream: newest frame -> the engine -> JPEG + people back."""
+    seen, reported = 0, None
+    while True:
+        seq, frame, t, error = await asyncio.to_thread(source.next, seen, 1.0)
+        if error != reported:
+            reported = error
+            if error:
+                await send.json({"type": "error", "message": error})
+        if seq == seen or frame is None:
+            continue
+        seen = seq
+        out = await asyncio.wrap_future(sf_engine.engine.submit(sess, t, frame))
+        if out is None:
+            continue
+        if sf_cart.enabled():
+            await asyncio.to_thread(sf_cart.apply, sess, t, frame, out)
+        ts_ms = int(t * 1000)
+        jpeg = await asyncio.to_thread(display_jpeg, frame)
+        await send.pair({"type": "stream_frame", "frameIndex": seq, "timestampMs": ts_ms,
+                         "boxes": out["boxes"], "items": out.get("items") or []}, jpeg)
+
+
+# ===========================================================================
+# connection handler
+# ===========================================================================
+def make_handler(hub):
+    async def handle(ws):
+        peer = getattr(ws, "remote_address", "?")
+        viewer = Viewer(ws)
+        hub.viewers.add(viewer)
+        send = viewer.send
+        mine = {}                    # test session id -> (StreamSource, task)
+
+        async def send_err(m):
+            await send.json({"type": "error", "message": m})
+
+        def end(sid):
+            stream = mine.pop(sid, None)
+            sessions.pop(sid, None)
+            if stream:
+                source, task = stream
+                source.stop()
+                task.cancel()
+
+        try:
+            async for message in ws:
+                if isinstance(message, (bytes, bytearray)):
+                    await send_err("unexpected binary message")
+                    continue
+                try:
+                    msg = json.loads(message)
+                except Exception:
+                    await send_err("malformed JSON")
+                    continue
+                kind = msg.get("type")
+
+                # ---------- requests (camera wall, cameras, clips) ----------
+                if "requestId" in msg:
+                    if kind == "get_clip":
+                        await send_clip(hub, viewer, msg)
+                        continue
+                    try:
+                        data = await handle_request(hub, viewer, msg)
+                        await send.json({"type": "reply", "requestId": msg["requestId"], "ok": True, "data": data})
+                    except RequestError as e:
+                        await send.json({"type": "reply", "requestId": msg["requestId"], "ok": False, "error": str(e)})
+                    continue
+
+                # ---------- "Test connection" ----------
+                if kind == "start_session":
+                    source = msg.get("source") or {}
+                    url = str(source.get("url") or "")
+                    # Testing a saved camera: the browser only has its URL with ***.
+                    saved = hub.cameras.get(source.get("cameraId")) if source.get("cameraId") else None
+                    if saved and source.get("kind") == "rtsp":
+                        url = unredact(url, saved["url"])
+                    if source.get("kind") not in ("rtsp", "usb"):
+                        await send_err("a test session reads an rtsp or usb source")
+                        continue
+                    if source.get("kind") == "rtsp" and not url.lower().startswith(STREAM_SCHEMES):
+                        await send_err("camera URL must start with rtsp://, rtsps://, http:// or https://")
+                        continue
+                    if source.get("kind") == "usb":
+                        if not USB_PATTERN.match(url):
+                            await send_err("pick a USB camera number from 0 to 9")
+                            continue
+                        owner = hub.usb_owner(url)
+                        if owner and saved and owner["id"] == saved["id"]:
+                            await send_err(f'"{owner["name"]}" is running: its picture is on the Monitor page')
+                            continue
+                        if owner:
+                            await send_err(f'{describe(url)} is in use by "{owner["name"]}": '
+                                           "its picture is on the Monitor page")
+                            continue
+                    sid = uuid.uuid4().hex[:12]
+                    sess = await asyncio.to_thread(sf_engine.Session, sid)
+                    sessions[sid] = sess
+                    stream = StreamSource(url)
+                    mine[sid] = (stream, asyncio.create_task(pump_stream(send, sess, stream)))
+                    print(f"[session] started {sid} reading {describe(url)}")
+                    await send.json({"type": "session_started", "sessionId": sid})
+
+                elif kind == "sensor_reading":
+                    # a device (or an MQTT bridge) pushing one reading, no reply wanted
+                    try:
+                        hub.sensors.ingest(msg.get("sensorId"), msg.get("payload"))
+                    except ValueError as e:
+                        await send_err(f"sensor reading refused: {e}")
+
+                elif kind == "set_zones":
+                    s = sessions.get(msg.get("sessionId"))
+                    if s is None:
+                        await send_err(f"unknown sessionId {msg.get('sessionId')}")
+                        continue
+                    try:
+                        s.zones = sf_engine.parse_zones(msg.get("zones"))
+                        if "checkout" in msg:
+                            s.checkout = sf_engine.parse_zones(msg["checkout"])
+                    except (ValueError, TypeError) as e:
+                        await send_err(f"bad zones: {e}")
+
+                elif kind == "end_session":
+                    sid = msg.get("sessionId")
+                    if sid in mine:
+                        end(sid)
+                        print(f"[session] ended {sid}")
+
+                else:
+                    await send_err(f"unknown message type: {kind}")
+
+        except websockets.ConnectionClosed:
+            pass
+        finally:
+            for sid in list(mine):
+                end(sid)
+            hub.viewers.discard(viewer)
+            viewer.task.cancel()
+            print(f"[-] disconnected {peer}")
+
+    return handle
+
+
+# ===========================================================================
+async def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--model-dir", default=MODEL_DIR,
+                   help="pose and item model weights (yolov8n-pose.pt, YOLOE, SAM 2, VitTrack)")
+    p.add_argument("--yolo-weights", help="pose model (default: <model-dir>/yolov8n-pose.pt)")
+    p.add_argument("--host", default="127.0.0.1",
+                   help="keep 127.0.0.1 until the server checks accounts")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
+    p.add_argument("--conf", type=float, default=0.4, help="person detection confidence")
+    # The item following (sf_cart, shopcart/).
+    p.add_argument("--no-follow", dest="follow", action="store_false",
+                   help="do not follow items (pose and tracking only, no item clips)")
+    p.add_argument("--no-item-models", dest="item_models", action="store_false",
+                   help="follow items by the hand only, without YOLOE / SAM 2 / VitTrack "
+                        "(shopcart/cart_vision; weights in --model-dir)")
+    p.add_argument("--item-keep", type=float, default=120.0,
+                   help="seconds an item stays drawn after it was put down (its way only 15 s)")
+    p.add_argument("--item-label", default="Item moved", help="label of an item clip")
+    p.add_argument("--surfaces", choices=("anywhere", "zones"), default="anywhere",
+                   help="where items lie: anywhere (a lab: desks, cabinets, shelves; the whole picture "
+                        "is watched, no zones needed) or only in the cameras' surface zones")
+    p.add_argument("--no-actions", dest="actions", action="store_false",
+                   help="decide picks and put-downs by the reach + surface-change rules instead of the "
+                        "action model (VideoMAE on Something-Something v2, shopcart/cart_action) and "
+                        "the hand model (Hands23, shopcart/cart_hands)")
+    p.add_argument("--debug-timing", action="store_true",
+                   help="every 5 s per camera: fps and the median / max ms of each step "
+                        "(engine = pose + tracking, cart = item following, jpeg)")
+    p.add_argument("--debug-reach", action="store_true",
+                   help="with --no-actions: print, for every wrist inside a surface zone, whether it "
+                        "counts as a reach and why not (wrist confidence, distance from the hips, elbow angle)")
+    p.add_argument("--cart-dir", default=os.path.join(HERE, "shopcart"),
+                   help="the shopcart folder (cart.py and its modules)")
+    # Dashboard and cameras.
+    p.add_argument("--camera-fps", type=float, default=15,
+                   help="frames per second each camera is analysed at (the GPU is shared)")
+    p.add_argument("--batch-wait-ms", type=float, default=4,
+                   help="how long a GPU round waits for other cameras' frames")
+    p.add_argument("--clip-seconds", type=float, default=10,
+                   help="length of a sensor-triggered clip")
+    p.add_argument("--clip-max-seconds", type=float, default=180,
+                   help="longest an item clip may run before it is cut and a new one starts")
+    p.add_argument("--data-dir", default=os.path.join(HERE, "data"),
+                   help="cameras.json, clips.json and the clip videos")
+    p.add_argument("--keep-days", type=int, default=30,
+                   help="delete clips older than this (confirmed ones stay); 0 = keep all")
+    a = p.parse_args()
+
+    a.model_dir = os.path.abspath(a.model_dir)
+    a.yolo_weights = a.yolo_weights or os.path.join(a.model_dir, "yolov8n-pose.pt")
+    a.quantize = 16 if a.device.startswith("cuda") else None  # FP16 pose inference on GPU
+
+    if a.follow:
+        try:
+            a.cart_dir = sf_cart.load(a.cart_dir)
+        except ImportError as e:
+            raise SystemExit(str(e))
+    sf_engine.load(a)
+    if a.follow and a.item_models:
+        sf_cart.preload_vision()
+    if a.follow and a.actions:
+        sf_cart.preload_actions()
+        sf_cart.preload_hands()
+    os.makedirs(a.data_dir, exist_ok=True)
+    hub = Hub(CameraStore(a.data_dir), ClipStore(a.data_dir))
+
+    print(f"pose: {a.yolo_weights}  device={a.device}  camera_fps={a.camera_fps}")
+    if a.follow:
+        where = "anywhere in the picture" if a.surfaces == "anywhere" else "from surface zones only"
+        print(f"items: followed {where} ({a.cart_dir}), kept {a.item_keep:.0f}s; models: "
+              + ("YOLOE-11s-pf + SAM 2.1-t + VitTrack" if a.item_models else "off, by the hand only"))
+        print("picks / put-downs: " + ("VideoMAE-SSv2 action model + Hands23 hand model "
+                                       "(--no-actions: the rules)" if a.actions
+                                       else "reach + surface-change rules"))
+    else:
+        print("items: not followed")
+    print(f"data: {a.data_dir}")
+    if a.host not in ("127.0.0.1", "localhost", "::1"):
+        print("WARNING: no sign-in yet; anyone on the network can change cameras and delete clips")
+
+    hub.sensors = SensorHub(a.data_dir, SensorStore(a.data_dir), hub.broadcast, hub.sensor_clip,
+                            lambda cid: hub.cameras.get(cid) is not None)
+    hub.start_all()
+    hub.sensors.start()
+    await hub.expire_clips(a.keep_days)
+
+    async def retention():
+        while True:
+            await asyncio.sleep(RETENTION_EVERY_S)
+            await hub.expire_clips(a.keep_days)
+
+    keeper = asyncio.create_task(retention())
+    print(f"listening ws://{a.host}:{a.port}")
+    try:
+        async with websockets.serve(make_handler(hub), a.host, a.port, max_size=None):
+            await asyncio.Future()
+    finally:
+        keeper.cancel()
+        await hub.sensors.stop()
+        await hub.stop_all()     # clips being recorded are written out
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass

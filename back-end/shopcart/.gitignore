@@ -1,0 +1,4 @@
+# downloaded detector weights (YOLOE test) and run outputs (annotated videos of real people)
+weights/
+out/
+__pycache__/

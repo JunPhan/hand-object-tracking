@@ -1,0 +1,32 @@
+@import 'tailwindcss';
+
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+
+@theme {
+  --color-console: #101216;
+  --color-plate: #0c0e12;
+  --color-line: #262a33;
+  --color-ink: #cfd4de;
+  --color-dim: #6d7381;
+  --color-amber: #f0a92a;
+  --color-alarm: #ff5a4d;
+  --color-placed: #4cc38a;
+
+  --font-mono: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+}
+
+@layer base {
+  body {
+    margin: 0;
+    background: var(--color-console);
+    color: var(--color-ink);
+    font-family: var(--font-mono);
+    -webkit-font-smoothing: antialiased;
+    color-scheme: dark;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+}

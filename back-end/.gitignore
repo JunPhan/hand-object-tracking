@@ -1,0 +1,26 @@
+# Runtime data: cameras.json holds RTSP passwords in plain text, clips/ are
+# videos of real people, sensor_events.jsonl is the sensor log
+data/
+
+# Secrets, environments, caches
+.env
+.env.*
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.log
+
+# Personal tool settings
+.claude/settings.local.json
+.vscode/
+
+# Weights ultralytics downloads into the working directory (the real copy is model/yolov8n-pose.pt)
+/yolov8n-pose.pt
+# Item models (shopcart/cart_vision): downloaded on first use, too big for the repo
+model/sam2*.pt
+model/yoloe-*.pt
+model/vittrack.onnx
+model/*.part
+# Cloned third-party code and weights (detectron2, hands23_detector): not ours to commit
+third_party/

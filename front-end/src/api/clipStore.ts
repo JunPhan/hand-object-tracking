@@ -1,0 +1,10 @@
+// Evidence clips. The detection server cuts and stores them (MP4 on its disk);
+// the browser lists, plays, reviews and deletes them.
+import type { Clip, ClipReview } from '../domain/types';
+
+export interface ClipStore {
+  list(): Promise<Clip[]>; // newest first
+  getBlob(id: string): Promise<Blob | null>; // null: the video file is gone
+  review(id: string, review: ClipReview): Promise<Clip>; // records who reviewed it and when
+  remove(id: string): Promise<void>; // metadata and video
+}

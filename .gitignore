@@ -1,0 +1,36 @@
+# Project-specific ignores
+# front-end/.gitignore
+# back-end/.gitignore, back-end/shopcart/.gitignore
+
+# Personal Claude Code settings
+.claude/
+
+# Secrets and environments, anywhere
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+Thumbs.db
+
+# Node.js
+node_modules/
+dist/
+.next/
+coverage/
+
+# Python cache
+.pytest_cache/
+.mypy_cache/
+
+# IDE
+.idea/
+.vscode/
+
+# Temporary files
+*.tmp
+*.bak

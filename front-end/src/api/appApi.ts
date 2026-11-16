@@ -1,0 +1,88 @@
+// App data behind one interface, so the UI never cares where it lives:
+//   auth, users   browser-storage mock (mock/mockAppApi.ts) until the server
+//                 checks accounts;
+//   cameras, clips, sensors
+//                 the detection server (server/serverAppApi.ts), which runs
+//                 the cameras and sensors and stores the clips.
+import type { CameraHealth, SensorEvent, SensorLive, UsbDevice } from './types';
+import type {
+  Camera,
+  CameraPatch,
+  NewCamera,
+  NewSensor,
+  NewUser,
+  Sensor,
+  SensorPatch,
+  ShelfZone,
+  User,
+  UserPatch,
+} from '../domain/types';
+import type { ClipStore } from './clipStore';
+import { mockAppApi } from './mock/mockAppApi';
+import { serverCamerasApi, serverClipStore, serverSensorsApi } from './server/serverAppApi';
+
+export interface AuthApi {
+  // The session token is kept by the API layer (localStorage now, sent as
+  // Authorization: Bearer later), so callers only see users.
+  login(username: string, password: string): Promise<User>;
+  current(): Promise<User | null>; // restores the stored session, if still valid
+  logout(): Promise<void>;
+  changePassword(oldPassword: string, newPassword: string): Promise<void>;
+}
+
+export interface UsersApi {
+  list(): Promise<User[]>;
+  create(user: NewUser): Promise<User>;
+  update(id: string, patch: UserPatch): Promise<User>;
+  resetPassword(id: string, newPassword: string): Promise<void>;
+  remove(id: string): Promise<void>;
+}
+
+export interface CameraListing {
+  cameras: Camera[];
+  health: Record<string, CameraHealth>;
+}
+
+export interface CamerasApi {
+  list(): Promise<CameraListing>;
+  create(camera: NewCamera): Promise<Camera>;
+  update(id: string, patch: CameraPatch): Promise<Camera>; // fields left out stay as they are
+  remove(id: string): Promise<void>; // its clips stay
+  // Shelf zones; checkout zones too when given (left out: kept as they are).
+  setZones(id: string, zones: ShelfZone[], checkout?: ShelfZone[]): Promise<Camera>;
+  usbDevices(): Promise<UsbDevice[]>; // cameras plugged into the server machine
+}
+
+export interface SensorListing {
+  sensors: Sensor[];
+  live: Record<string, SensorLive>;
+}
+
+export interface SensorsApi {
+  list(): Promise<SensorListing>;
+  create(sensor: NewSensor): Promise<Sensor>;
+  update(id: string, patch: SensorPatch): Promise<Sensor>; // fields left out stay as they are
+  remove(id: string): Promise<void>;
+  trigger(id: string): Promise<void>; // simulated sensors: trigger for a few seconds
+  events(): Promise<SensorEvent[]>; // newest first
+}
+
+export interface AppApi {
+  auth: AuthApi;
+  users: UsersApi;
+  cameras: CamerasApi;
+  clips: ClipStore;
+  sensors: SensorsApi;
+}
+
+const appApi: AppApi = {
+  auth: mockAppApi.auth,
+  users: mockAppApi.users,
+  cameras: serverCamerasApi,
+  clips: serverClipStore,
+  sensors: serverSensorsApi,
+};
+
+export function createAppApi(): AppApi {
+  return appApi;
+}
