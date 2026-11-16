@@ -1,27 +1,27 @@
 """
-cart_vision.py — models that see the item itself, for cart_follow.
+item_models.py — models that see the item itself, for follow.
 
-cart_follow alone puts the item at the tip of the hand that took it. With
+follow alone puts the item at the tip of the hand that took it. With
 these models the item gets its own box, and the path is the item's:
 
-    1. hand holds an item, where is it?   the pick (shelf change, cart_shelf)
-       says WHEN; YOLOE (prompt-free, Wang et al. 2025, 4585 classes, no
-       training, no text encoder) finds object boxes and masks in a crop
-       around the hand; the one nearest the hand tip, item-sized, and in the
-       colours that left the shelf (cart_palette) is the item, and its own
-       mask gives the tight box
+    1. hand holds an item, where is it?   the pick (action_model / hand_model)
+       says WHEN; when the hand model gives no box, YOLOE (prompt-free, Wang
+       et al. 2025, 4585 classes, no training, no text encoder) finds object
+       boxes and masks in a crop around the hand; the one nearest the hand
+       tip, item-sized (and in the item's colours when known), is the item,
+       and its own mask gives the tight box
     2. refine the box                     SAM 2.1 tiny (Ravi et al. 2024),
        only when YOLOE's mask is missing or implausible, and when an item is
        put down (there is no YOLOE detection then, only the tracked box)
     3. follow it frame by frame           VitTrack (OpenCV zoo, 2023): a
        ~0.7 MB ONNX tracker, ~5 ms per frame on the CPU, with a confidence
        score; a box that wanders from the hand while moving is dropped
-    4. put down and lying still           cart_follow: the box stops, the
+    4. put down and lying still           follow: the box stops, the
        hand leaves it, and the pixels there are "static foreground" of a
        dual background (Porikli et al. 2008: different from a slow
        background, already part of a fast one); SAM gives where it lies
 
-Resolution: the cart works on a small copy of the frame (sf_cart: 640 px
+Resolution: the tracker works on a small copy of the frame (following: 640 px
 wide), where a bottle in a hand is a few dozen pixels. find() and segment()
 take the full frame too (`full=`) and crop THAT, so YOLOE and SAM see the
 item at the camera's resolution; boxes come back in the small frame's
@@ -30,13 +30,13 @@ the CPU).
 
 SAM costs ~150 ms on a laptop RTX 4050, so it runs only when needed, never
 per frame. Every part is optional: a model that cannot be loaded is reported
-once and cart_follow falls back to the hand.
+once and follow falls back to the hand.
 
 Weights live in back-end/model/ (ultralytics downloads its two there by name;
 the tracker is fetched from the OpenCV zoo and checked against its SHA-256).
 For a demo without internet, fetch them ahead of time:
 
-    python shopcart/cart_vision.py --fetch
+    python tracking/item_models.py --fetch
 """
 
 import hashlib
@@ -48,7 +48,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-import cart_palette as pal
+import palette as pal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.abspath(os.path.join(HERE, "..", "model"))
@@ -67,8 +67,8 @@ class Params:
     crop: float = 1.4           # half-size of the crop searched around the hand, torso lengths
     near: float = 0.9           # an item's centre at most this far from the hand tip, torso lengths
     min_size: float = 0.06      # item box side, torso lengths
-    max_size: float = 0.8       # bigger is a person, a shelf, a cart
-    look_weight: float = 0.6    # how much the shelf colours count in choosing the box
+    max_size: float = 0.8       # bigger is a person, a desk, a cabinet
+    look_weight: float = 0.6    # how much the item's colours (when known) count in choosing the box
     novel: float = 0.3          # share of the box unlike the slow background: an item that came
                                 # with the hand, not a bottle that stood on the desk all along
     track_score: float = 0.3    # VitTrack score below this = lost for this frame
@@ -155,7 +155,7 @@ class Vision:
         from ultralytics import SAM, YOLOE
         try:
             self.det = YOLOE(os.path.join(self.dir, DETECTOR))
-        except Exception as e:  # noqa: BLE001 - a missing model must not stop the cart
+        except Exception as e:  # noqa: BLE001 - a missing model must not stop the tracker
             print(f"[vision] no item detector ({DETECTOR}): {e}")
         try:
             self.sam = SAM(os.path.join(self.dir, SEGMENTER))
@@ -211,7 +211,7 @@ class Vision:
     def find(self, img, tip, torso, look=None, img_lab=None, novel=None, full=None):
         """The item in the hand at `tip`: (box xyxy, label) or None, in `img`'s
         pixels. full: the same frame at a higher resolution, where the model looks.
-        novel(box) -> share of the box that is new there (cart_follow's slow background)."""
+        novel(box) -> share of the box that is new there (follow's slow background)."""
         self._load()
         if self.det is None:
             return None

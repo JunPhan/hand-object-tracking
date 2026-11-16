@@ -17,7 +17,7 @@ __pycache__/
 
 # Weights ultralytics downloads into the working directory (the real copy is model/yolov8n-pose.pt)
 /yolov8n-pose.pt
-# Item models (shopcart/cart_vision): downloaded on first use, too big for the repo
+# Item models (tracking/item_models): downloaded on first use, too big for the repo
 model/sam2*.pt
 model/yoloe-*.pt
 model/vittrack.onnx

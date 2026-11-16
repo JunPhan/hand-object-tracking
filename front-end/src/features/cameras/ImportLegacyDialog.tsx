@@ -18,8 +18,8 @@ interface ImportLegacyDialogProps {
 
 // Copies cameras registered in this browser (earlier version) to the server:
 // a webcam becomes the server's USB camera with the same name, an IP camera
-// keeps its address. Names, notes, on/off and shelf zones come along; the
-// old records stay in the browser untouched.
+// keeps its address. Names, notes and on/off come along; the old records
+// stay in the browser untouched.
 export function ImportLegacyDialog({ cameras, onDone, onClose }: ImportLegacyDialogProps) {
   const registry = useCameraRegistry();
   const { devices, error: devicesError } = useUsbDevices(true);
@@ -69,7 +69,7 @@ export function ImportLegacyDialog({ cameras, onDone, onClose }: ImportLegacyDia
     const done: Record<string, boolean> = { ...imported };
     for (const camera of todo) {
       try {
-        const created = await registry.create({
+        await registry.create({
           name: camera.name,
           location: camera.location,
           note: camera.note,
@@ -77,7 +77,6 @@ export function ImportLegacyDialog({ cameras, onDone, onClose }: ImportLegacyDia
           source: camera.source === 'rtsp' ? 'rtsp' : 'usb',
           url: camera.source === 'rtsp' ? (camera.rtspUrl ?? '') : `usb:${usbFor(camera)}`,
         });
-        if (camera.zones.length) await registry.setZones(created.id, camera.zones);
         done[camera.id] = true;
       } catch (err) {
         errors[camera.id] = err instanceof Error ? err.message : 'Could not import this camera.';
@@ -98,7 +97,7 @@ export function ImportLegacyDialog({ cameras, onDone, onClose }: ImportLegacyDia
         <p className="text-[12px] text-dim">
           These cameras were registered in this browser. The server runs the cameras now, so they are copied to it: a
           webcam becomes the server&apos;s USB camera with the same name (the server must run on this machine), an IP
-          camera keeps its address. Names, notes, on / off and shelf zones come along. The old records stay in this
+          camera keeps its address. Names, notes and on / off come along. The old records stay in this
           browser.
         </p>
         {devicesError && (
@@ -111,7 +110,6 @@ export function ImportLegacyDialog({ cameras, onDone, onClose }: ImportLegacyDia
               <th className={thClass}>Camera</th>
               <th className={thClass}>Was</th>
               <th className={thClass}>On the server</th>
-              <th className={thClass}>Zones</th>
             </tr>
           </thead>
           <tbody>
@@ -160,7 +158,6 @@ export function ImportLegacyDialog({ cameras, onDone, onClose }: ImportLegacyDia
                     </select>
                   )}
                 </td>
-                <td className={`${tdClass} text-dim`}>{camera.zones.length}</td>
               </tr>
             ))}
           </tbody>

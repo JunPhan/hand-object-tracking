@@ -1,6 +1,6 @@
 // Contract with the server, back-end/server.py: people and the items they
 // pick up, followed from camera to camera frame.
-import type { ShelfZone, TrackedItem } from '../domain/types';
+import type { TrackedItem } from '../domain/types';
 
 export type { TrackedItem };
 
@@ -112,7 +112,6 @@ export interface CameraFrame {
 // (api/wsClient.ts implements it over WebSocket).
 export interface DetectionClient {
   startSession(source: StreamSource): Promise<string>;
-  setShelfZones(sessionId: string, zones: ShelfZone[]): void;
   endSession(sessionId: string): Promise<void>;
   onStreamFrame(cb: (frame: StreamFrame) => void): () => void;
   onError(cb: (message: string) => void): () => void;

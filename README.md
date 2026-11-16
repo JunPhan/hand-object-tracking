@@ -11,13 +11,13 @@
 | Hands23 (Faster R-CNN, detectron2) | Tay nào đang cầm vật, khung của vật trong tay |
 | YOLOE-11s-seg, SAM 2.1 tiny, VitTrack | Khung món hàng khi Hands23 chưa thấy, theo khung từng frame |
 
-Chi tiết và số đo: `back-end/shopcart/README.md`.
+Chi tiết và số đo: `back-end/tracking/README.md`.
 
 ## Cấu trúc
 
 | Thư mục | Nội dung |
 |---|---|
-| `back-end/` | Server (Python, WebSocket, GPU): `server.py`, `sf_*.py`; `shopcart/` là phần theo đồ vật; `model/` chứa `yolov8n-pose.pt` (các trọng số khác tự tải, không commit). |
+| `back-end/` | Server (Python, WebSocket, GPU): `server.py`, `engine.py` (pose), `following.py`, `cameras.py`, `store.py`, `sensors.py`, `skeleton.py`; `tracking/` là phần theo đồ vật; `model/` chứa `yolov8n-pose.pt` (các trọng số khác tự tải, không commit). |
 | `front-end/` | Giao diện web (React 19, TypeScript, Vite, Tailwind CSS). |
 
 Tài liệu chi tiết: `front-end/CLAUDE.md` (kiến trúc, giao thức) và `front-end/plan/plan.md` (thiết kế, số đo; các phần về Shopformer và cảnh báo là lịch sử).
@@ -35,7 +35,7 @@ py -3.12 -m venv .venv
 .venv\Scripts\python.exe server.py
 ```
 
-Hands23 cần thêm detectron2 (build từ source) và file weights trong `back-end/third_party/`: xem `back-end/shopcart/README.md`. Thiếu thì server vẫn chạy, chỉ dùng VideoMAE.
+Hands23 cần thêm detectron2 (build từ source) và file weights trong `back-end/third_party/`: xem `back-end/tracking/README.md`. Thiếu thì server vẫn chạy, chỉ dùng VideoMAE.
 
 Đợi dòng `listening ws://127.0.0.1:8765`. Camera, clip và cảm biến được lưu trong `back-end/data/` (không có trong repo).
 

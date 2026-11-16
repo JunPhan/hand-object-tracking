@@ -1,5 +1,5 @@
 """
-cart_action.py — WHEN a hand picks something up or puts it down, from a video
+action_model.py — WHEN a hand picks something up or puts it down, from a video
 model, not from hand-written rules.
 
 VideoMAE (Tong et al., NeurIPS 2022), fine-tuned on Something-Something v2
@@ -24,7 +24,7 @@ Measured on a lab recording (Camera 3, 1280x720, 3 min: typing, then 7 picks
 and 7 put-downs of a bowl and a figure): crops around each hand with a margin
 of 0.5 torso and at least 1.0 torso a side, on 640 px frames, found 7 of the
 14 events with none false at 0.3, and the 90 s of typing peaked at 0.20.
-In the cart (one event per person, track ids stitched): typing and resting
+In the item tracker (one event per person, track ids stitched): typing and resting
 peaked at PICK 0.13, PUT 0.29, hence the two thresholds. A
 crop of the whole picture found almost nothing (scores ~0.1).
 
@@ -93,7 +93,7 @@ class ActionModel:
             self.mean = torch.tensor(self.proc.image_mean, device=self.device).view(1, 1, 3, 1, 1)
             self.std = torch.tensor(self.proc.image_std, device=self.device).view(1, 1, 3, 1, 1)
             print(f"[action] {MODEL}: {len(self.pick)} pick classes, {len(self.put)} put classes")
-        except Exception as e:  # noqa: BLE001 - without the model the cart falls back to its rules
+        except Exception as e:  # noqa: BLE001 - without the model nothing is picked up, the server goes on
             self.failed = str(e)
             print(f"[action] no action model ({MODEL}): {e}")
 

@@ -1,14 +1,14 @@
 """
-cart_video.py — run the cart tracker on a video file, offline.
+run_video.py — run the item tracker on a video file, offline.
 
 Same loop as the server for one camera (YOLOv8-pose + ByteTrack at --fps)
 with the item following on top, the models run inline so a video gives the
 same result every run.
 
-    python cart_video.py VIDEO --actions --anywhere                 (as the server runs)
-    python cart_video.py VIDEO --zones zones.json --out out --start 10 --end 60
+    python run_video.py VIDEO
+    python run_video.py VIDEO --out out --start 10 --end 60
 
-Writes out/<video>.cart.mp4 (annotated) and out/<video>.events.jsonl, and
+Writes out/<video>.items.mp4 (annotated) and out/<video>.events.jsonl, and
 prints the events and a summary per person.
 """
 
@@ -25,13 +25,12 @@ import torch
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACK_END = os.path.abspath(os.path.join(HERE, ".."))   # back-end/: the server, model/, data/
 sys.path.append(BACK_END)
-import sf_engine  # noqa: E402
+import engine  # noqa: E402
 
-import cart  # noqa: E402
-import cart_follow  # noqa: E402
+import item_tracker  # noqa: E402
+import follow  # noqa: E402
 
-STATUS_COLOR = {"taken": (0, 200, 255), "carried": (0, 220, 0), "missing": (0, 0, 255),
-                "returned": (200, 200, 200), "paid": (255, 160, 0), "placed": (230, 230, 230)}
+STATUS_COLOR = {"taken": (0, 200, 255), "placed": (230, 230, 230), "gone": (200, 200, 200)}
 
 
 def engine_args(a):
@@ -40,18 +39,10 @@ def engine_args(a):
                               quantize=16 if a.device.startswith("cuda") else None)
 
 
-def load_zones(path, video):
-    if not path or not os.path.exists(path):
-        return [], []
-    with open(path, encoding="utf-8") as f:
-        z = json.load(f).get(os.path.basename(video), {})
-    return sf_engine.parse_zones(z.get("shelf")), sf_engine.parse_zones(z.get("checkout"))
-
-
 class Stabilizer:
     """Warps every frame onto the first one, for a camera that moves (handheld,
-    a mount that sways). The shelf comparison needs a still picture: without
-    this, a drift of a few pixels changes every shelf pixel. ORB features +
+    a mount that sways). The background comparison of a put-down spot needs
+    a still picture: without this, a drift of a few pixels changes every pixel. ORB features +
     a RANSAC homography; people are moving, the shelves are the stable part."""
 
     def __init__(self, width=640, min_inliers=40):
@@ -96,45 +87,38 @@ class Stabilizer:
 class Runner:
     """One camera's loop, frame by frame: pose + ByteTrack, then the item following."""
 
-    def __init__(self, a, shelf, checkout):
-        if sf_engine.cfg is None:
-            sf_engine.cfg = engine_args(a)
-            sf_engine.models = sf_engine.Models(sf_engine.cfg)
-        self.models = sf_engine.models
-        self.a, self.shelf, self.checkout = a, shelf, checkout
+    def __init__(self, a):
+        if engine.cfg is None:
+            engine.cfg = engine_args(a)
+            engine.models = engine.Models(engine.cfg)
+        self.models = engine.models
+        self.a = a
         self.bt = self.models.new_tracker()
         vision = None
         if getattr(a, "item_models", True):      # YOLOE + SAM 2 + VitTrack see the item itself
-            import cart_vision
-            vision = cart_vision.shared(device=sf_engine.cfg.device)
-        actions = None
-        if getattr(a, "actions", False):         # VideoMAE-SSv2 says when a hand picks / puts down
-            import cart_action
-            actions = cart_action.ActionWatch(cart_action.shared(sf_engine.cfg.device))
+            import item_models
+            vision = item_models.shared(device=engine.cfg.device)
+        import action_model                      # VideoMAE-SSv2 says when a hand picks / puts down
+        actions = action_model.ActionWatch(action_model.shared(engine.cfg.device))
         hands = None
-        if actions is not None:                  # Hands23 (cart_hands), inline: the same result every run
-            import cart_hands
-            model = cart_hands.shared(sf_engine.cfg.device)
+        if actions is not None:                  # Hands23 (hand_model), inline: the same result every run
+            import hand_model
+            model = hand_model.shared(engine.cfg.device)
             if model.ready():
-                hands = cart_hands.HandsFeed(model, sync=True)
-        self.carts = cart.CartTracker(vision=vision, anywhere=getattr(a, "anywhere", False),
-                                      actions=actions, hands=hands)
+                hands = hand_model.HandsFeed(model, sync=True)
+        self.tracker = item_tracker.ItemTracker(vision=vision, actions=actions, hands=hands)
         self.n = 0
-        self.shelf_px = self.checkout_px = None
         self.stab = Stabilizer() if getattr(a, "stabilize", False) else None
 
     def step(self, t, img):
         """-> (people [(tid, kp17, box)], events of this frame). With --stabilize
         the frame is first warped onto the first frame; the caller should show
-        self.frame (the warped one), where the zones and keypoints live."""
+        self.frame (the warped one), where the keypoints live."""
         if self.stab is not None:
             img, _ = self.stab(img)
-            self.carts.blind = self.stab.blind
+            self.tracker.blind = self.stab.blind
         self.frame = img
         H, W = img.shape[:2]
-        if self.shelf_px is None:
-            self.shelf_px = [z * np.array([W, H], np.float32) for z in self.shelf]
-            self.checkout_px = [z * np.array([W, H], np.float32) for z in self.checkout]
         self.n += 1
         res = self.models.detect([img])[0]
         tracks = self.bt.update(res.boxes.cpu().numpy(), img)
@@ -146,30 +130,24 @@ class Runner:
             for i, row in enumerate(tracks):
                 people.append((int(row[4]), np.concatenate([kxy[i], kc[i][:, None]], -1), row[:4].astype(float)))
 
-        events = self.carts.update(t, img, people, self.shelf_px, self.checkout_px)
+        events = self.tracker.update(t, img, people)
         return people, events
 
     def finish(self, t):
         """People still in frame at the end -> their 'end' events."""
         out = []
-        for p in list(self.carts.people.values()):
-            ev = self.carts._event(t, "end", p, **self.carts.summary(p))
-            self.carts.events.append(ev)
+        for p in list(self.tracker.people.values()):
+            ev = self.tracker._event(t, "end", p, **self.tracker.summary(p))
+            self.tracker.events.append(ev)
             out.append(ev)
         return out
 
 
-def draw(img, people, tracker, shelf_px, checkout_px, recent, scale):
+def draw(img, people, tracker, recent, scale):
     vis = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR) if scale != 1 else img.copy()
     S = lambda p: (int(p[0] * scale), int(p[1] * scale))  # noqa: E731
-    over = vis.copy()
-    for z in shelf_px:
-        cv2.fillPoly(over, [np.int32(z * scale)], (0, 120, 0))
-    for z in checkout_px:
-        cv2.fillPoly(over, [np.int32(z * scale)], (120, 60, 0))
-    vis = cv2.addWeighted(over, 0.25, vis, 0.75, 0)
     h, w = img.shape[:2]
-    cart_follow.draw(vis, tracker.follow.snapshot(w, h))   # items on the move and where they ended
+    follow.draw(vis, tracker.follow.snapshot(w, h))   # items on the move and where they ended
     for tid, kp, box in people:
         p = tracker.people.get(tid)
         color = (0, 220, 255) if p is not None and p.open_items() else (220, 220, 220)
@@ -198,7 +176,6 @@ def draw(img, people, tracker, shelf_px, checkout_px, recent, scale):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("video")
-    ap.add_argument("--zones", default=os.path.join(HERE, "zones.json"))
     ap.add_argument("--out", default=os.path.join(HERE, "out"))
     ap.add_argument("--fps", type=float, default=15)
     ap.add_argument("--start", type=float, default=0)
@@ -207,40 +184,29 @@ def main():
     ap.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--no-item-models", dest="item_models", action="store_false",
                     help="follow items by the hand only (no YOLOE / SAM 2 / VitTrack)")
-    ap.add_argument("--actions", action="store_true",
-                    help="the action model (VideoMAE-SSv2, cart_action) and the hand model (Hands23, "
-                         "cart_hands) say when a hand picks something up or puts it down, instead of the "
-                         "reach + surface-change rules (as the server runs by default)")
-    ap.add_argument("--anywhere", action="store_true",
-                    help="items lie anywhere (no shelf zones needed), as the server's --surfaces anywhere")
     ap.add_argument("--stabilize", action="store_true",
-                    help="camera moves (handheld): align every frame to the first; zones are in the first frame")
+                    help="camera moves (handheld): align every frame to the first")
     ap.add_argument("--no-video", action="store_true")
     ap.add_argument("--quiet", action="store_true", help="print only the summary")
     a = ap.parse_args()
 
-    shelf, checkout = load_zones(a.zones, a.video)
-    if not shelf and not a.anywhere:
-        print(f"no shelf zones for {os.path.basename(a.video)} in {a.zones}: nothing can be picked")
 
     cap = cv2.VideoCapture(a.video)
     src_fps = cap.get(cv2.CAP_PROP_FPS) or 25
     W, H = int(cap.get(3)), int(cap.get(4))
     step = max(1, round(src_fps / a.fps))
     scale = 2 if W < 500 else 1
-    shelf_px = [z * np.array([W, H], np.float32) for z in shelf]
-    checkout_px = [z * np.array([W, H], np.float32) for z in checkout]
 
     os.makedirs(a.out, exist_ok=True)
     base = os.path.splitext(os.path.basename(a.video))[0]
     writer = None
     if not a.no_video:
-        writer = cv2.VideoWriter(os.path.join(a.out, base + ".cart.mp4"), cv2.VideoWriter_fourcc(*"mp4v"),
+        writer = cv2.VideoWriter(os.path.join(a.out, base + ".items.mp4"), cv2.VideoWriter_fourcc(*"mp4v"),
                                  src_fps / step, (W * scale, H * scale))
     log = open(os.path.join(a.out, base + ".events.jsonl"), "w", encoding="utf-8")
 
-    run = Runner(a, shelf, checkout)
-    carts = run.carts
+    run = Runner(a)
+    tracker = run.tracker
     recent = deque(maxlen=6)
     if a.start:
         cap.set(cv2.CAP_PROP_POS_MSEC, a.start * 1000)
@@ -264,20 +230,20 @@ def main():
             if not a.quiet:
                 print(json.dumps(ev))
         if writer is not None:
-            writer.write(draw(run.frame, people, carts, shelf_px, checkout_px, list(recent), scale))
+            writer.write(draw(run.frame, people, tracker, list(recent), scale))
 
     for ev in run.finish(idx / src_fps):             # still in frame at the end
         log.write(json.dumps(ev) + "\n")
     log.close()
-    if carts.actions is not None:                    # every judgement of the action model, for tuning
+    if tracker.actions is not None:                    # every judgement of the action model, for tuning
         with open(os.path.join(a.out, base + ".actions.jsonl"), "w", encoding="utf-8") as f:
-            for row in carts.actions.trace:
+            for row in tracker.actions.trace:
                 f.write(json.dumps(row) + "\n")
     if writer is not None:
         writer.release()
 
     print(f"\n== {base}: {n} frames at {src_fps / step:.1f} fps")
-    finals = [e for e in carts.events if e["type"] in ("left", "end")]
+    finals = [e for e in tracker.events if e["type"] in ("left", "end")]
     for e in finals:
         if e["items"]:
             print(f"  #{e['trackId']:<4} items: "

@@ -1,11 +1,11 @@
 """
-sf_engine.py — the pose model on one GPU for many cameras.
+engine.py — the pose model on one GPU for many cameras.
 
 One inference thread owns the GPU. Each round it takes the newest frame of
 every source that has one waiting (server-read cameras, test connections),
 runs YOLOv8-pose on all of them in ONE batch and tracks each source with its
 own ByteTrack (track ids never mix between cameras). What the people do with
-their hands is sf_cart's business (shopcart/: VideoMAE, Hands23, the item
+their hands is following's business (tracking/: VideoMAE, Hands23, the item
 models), run per camera after this.
 
 Batching is what makes four cameras fit on a laptop GPU (RTX 4050, measured):
@@ -24,17 +24,6 @@ STALE_TRACK_SECONDS = 3          # forget a person unseen this long
 cfg = None      # the server's parsed args; set by load()
 models = None   # Models; set by load()
 engine = None   # the one Engine every source submits to; set by load()
-
-
-def parse_zones(raw):
-    """[[[x, y], ...], ...] in 0-1 -> list of (N, 2) float32 arrays."""
-    zones = []
-    for poly in raw or []:
-        pts = np.clip(np.asarray(poly, dtype=np.float32).reshape(-1, 2), 0.0, 1.0)
-        if len(pts) < 3:
-            raise ValueError("a zone needs at least 3 points")
-        zones.append(pts)
-    return zones
 
 
 class Models:
@@ -57,7 +46,7 @@ class Models:
 
     def detect(self, images):
         # The pose model runs on a high-priority CUDA stream: the item and hand
-        # models (cart_hands' Hands23 above all, ~150 ms a look) share the GPU on
+        # models (hand_model' Hands23 above all, ~150 ms a look) share the GPU on
         # streams of their own, and without priority every camera's pose round
         # waited behind them.
         if self._stream is None and torch.cuda.is_available() and str(cfg.device).startswith("cuda"):
@@ -88,9 +77,7 @@ class Session:
     def __init__(self, sid):
         self.sid = sid
         self.tracker = models.new_tracker()  # own ByteTrack: ids never mix between cameras
-        self.zones = []                      # normalized surface polygons (--surfaces zones); replaced whole
-        self.checkout = []                   # checkout floor polygons (sf_cart): items paid there
-        self.cart = None                     # sf_cart.SessionCart, made on first use
+        self.following = None                # following.SessionItems, made on first use
         self.last_seen = {}                  # track id -> frame time (s)
         self.frame_wh = None
 
@@ -117,7 +104,7 @@ class Session:
 
     def summarize(self, t, visible):
         """This frame's people: boxes for the dashboard (normalized 0-1), and in
-        pixels for the cart (sf_cart), which adds "items" (and "cart" per box)."""
+        pixels for the item following (following), which adds "items"."""
         return {"boxes": self.boxes(visible),
                 "people": [(tid, kp17, box) for tid, box, _, kp17 in visible]}
 

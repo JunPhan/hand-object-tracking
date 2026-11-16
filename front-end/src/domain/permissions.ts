@@ -5,7 +5,6 @@ import type { Role } from './types';
 
 export type Permission =
   | 'monitor.view' // watch the camera wall (the cameras run on the server regardless)
-  | 'zones.edit' // draw surface / checkout zones: they change where items count as picked up
   | 'clips.view'
   | 'clips.review'
   | 'clips.delete'
@@ -18,7 +17,6 @@ export type Permission =
 
 const GRANTS: Record<Permission, readonly Role[]> = {
   'monitor.view': ['admin', 'operator', 'viewer'],
-  'zones.edit': ['admin', 'operator'],
   'clips.view': ['admin', 'operator', 'viewer'],
   'clips.review': ['admin', 'operator'],
   'clips.delete': ['admin'],

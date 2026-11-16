@@ -41,10 +41,6 @@ const PATHS: [PathLayer, string][] = [
   ['moving', 'Moving'],
   ['off', 'Off'],
 ];
-const ZONES: [boolean, string][] = [
-  [true, 'On'],
-  [false, 'Off'],
-];
 
 // What the tiles draw over the picture: fewer layers, less clutter.
 export function OverlayToolbar({
@@ -58,7 +54,6 @@ export function OverlayToolbar({
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-4 py-1.5 text-[10px] text-dim">
       <Choice label="People" value={prefs.people} options={PEOPLE} onChange={(people) => onChange({ people })} />
       <Choice label="Item paths" value={prefs.paths} options={PATHS} onChange={(paths) => onChange({ paths })} />
-      <Choice label="Zones" value={prefs.zones} options={ZONES} onChange={(zones) => onChange({ zones })} />
     </div>
   );
 }

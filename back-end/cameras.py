@@ -1,18 +1,18 @@
 """
-sf_cameras.py — cameras the server watches by itself, around the clock.
+cameras.py — cameras the server watches by itself, around the clock.
 
 Each enabled camera gets a CameraWorker:
     StreamSource thread   reads RTSP/HTTP (or a USB webcam on this machine),
                           keeping only the newest frame, reconnecting on drops
     run()                 caps the rate (--camera-fps), hands frames to the
-                          shared GPU engine (sf_engine), fans the picture and
+                          shared GPU engine (engine), fans the picture and
                           its people out to whoever watches, keeps ~10 s of
                           JPEG in a ring buffer
-    cart                  the item following (sf_cart) on each analysed
+    following             the item following (following) on each analysed
                           frame, off the event loop
-    clips                 an item's way (sf_cart's followed items): from a
+    clips                 an item's way (following's followed items): from a
                           moment before it was picked up until a moment after
-                          it was put down (put back, paid, carried out), the
+                          it was put down (or carried out of the picture), the
                           path drawn on the video; items moved meanwhile join
                           the clip. At most --clip-max-seconds. A sensor clip
                           is --clip-seconds long. Clips never repeat footage.
@@ -30,9 +30,9 @@ import av
 import cv2
 import numpy as np
 
-import sf_cart
-import sf_engine
-from sf_store import USB_PATTERN, public_clip, redact
+import following
+import engine
+from store import USB_PATTERN, public_clip, redact
 
 DISPLAY_MAX_WIDTH = 960          # frames sent for display and kept for clips; the models use the original
 DISPLAY_JPEG_QUALITY = 80
@@ -44,8 +44,7 @@ QUIET_S = 4.0                    # a clip ends once nothing has happened in it f
 CLIP_TAIL_S = 1.0                # ... and keeps this much after the last thing that did
 ITEM_PREROLL_S = 1.0             # an item clip starts this long before the item was picked up
 ITEM_TAIL_S = 2.0                # ... and runs this long after it was put down
-ITEM_STATE_VI = {"placed": "đặt lại", "returned": "trả lên kệ", "paid": "thanh toán",
-                 "gone": "mang ra khỏi hình", "lost": "không thấy đặt xuống"}
+ITEM_STATE_VI = {"placed": "đặt lại", "gone": "mang ra khỏi hình"}
 
 
 def mmss(ms):
@@ -156,12 +155,12 @@ class StreamSource:
 def encode_mp4(frames, start, end, fps, path):
     """[(t, jpeg, items), ...] -> H.264 MP4 of exactly (end - start) s at a
     constant fps: each output frame shows the newest input frame at its time,
-    with the followed items (sf_cart) drawn on it."""
+    with the followed items (following) drawn on it."""
     n = max(1, int(round((end - start) * fps)))
 
     def decode(f):
         img = cv2.imdecode(np.frombuffer(f[1], np.uint8), cv2.IMREAD_COLOR)
-        return sf_cart.draw_items(img, f[2]) if len(f) > 2 and f[2] else img
+        return following.draw_items(img, f[2]) if len(f) > 2 and f[2] else img
 
     first = decode(frames[0])
     h, w = first.shape[:2]
@@ -196,9 +195,7 @@ class CameraWorker:
         self.hub = hub
         self.camera = camera
         self.id = camera["id"]
-        self.session = sf_engine.Session(f"cam-{self.id}")
-        self.session.zones = sf_engine.parse_zones(camera.get("zones"))
-        self.session.checkout = sf_engine.parse_zones(camera.get("checkoutZones"))
+        self.session = engine.Session(f"cam-{self.id}")
         self.source = StreamSource(camera["url"])
         self.ring = deque()              # (t, jpeg, followed items), the last few seconds
         self.clip = None                 # the clip being recorded
@@ -211,10 +208,6 @@ class CameraWorker:
         self.task = asyncio.create_task(self.run())
 
     # ------------------------------------------------------------ control
-    def set_zones(self, zones, checkout):
-        self.session.zones = sf_engine.parse_zones(zones)
-        self.session.checkout = sf_engine.parse_zones(checkout)
-
     def rename(self, camera):
         self.camera = camera
 
@@ -252,7 +245,7 @@ class CameraWorker:
         # --camera-fps as a budget per second, not a gap between frames: an RTSP
         # camera at 15 fps delivers frames 3 ms to 100 ms apart, and "skip what
         # comes sooner than one gap" threw away a third of them (15 -> 10 fps).
-        budget = max(1, int(round(sf_engine.cfg.camera_fps)))
+        budget = max(1, int(round(engine.cfg.camera_fps)))
         recent = deque()                 # when the frames of the last second were analysed
         timing = defaultdict(list)       # --debug-timing: ms per step since the last report
         timing_from = time.time()
@@ -275,16 +268,16 @@ class CameraWorker:
             recent.append(t)
 
             t_a = time.perf_counter()
-            out = await asyncio.wrap_future(sf_engine.engine.submit(self.session, t, frame))
+            out = await asyncio.wrap_future(engine.engine.submit(self.session, t, frame))
             if out is None:
                 continue
             t_b = time.perf_counter()
-            if sf_cart.enabled():
-                await asyncio.to_thread(sf_cart.apply, self.session, t, frame, out)
+            if following.enabled():
+                await asyncio.to_thread(following.apply, self.session, t, frame, out)
             t_c = time.perf_counter()
             jpeg = await asyncio.to_thread(display_jpeg, frame)
-            if getattr(sf_engine.cfg, "debug_timing", False):
-                for k, v in (("engine", t_b - t_a), ("cart", t_c - t_b), ("jpeg", time.perf_counter() - t_c),
+            if getattr(engine.cfg, "debug_timing", False):
+                for k, v in (("engine", t_b - t_a), ("items", t_c - t_b), ("jpeg", time.perf_counter() - t_c),
                              ("frame age", now - t)):
                     timing[k].append(v * 1000)
                 if time.time() - timing_from >= 5.0 and timing["engine"]:
@@ -316,7 +309,7 @@ class CameraWorker:
                 "fixed_end": fixed_end,          # None = ends when its items' ways have ended
                 "frames": [f for f in self.ring if f[0] >= start],
                 "busy": {},                      # item id -> until when it keeps the clip going
-                "items": {},                     # item id -> its latest state (sf_cart)
+                "items": {},                     # item id -> its latest state (following)
                 "label": label, "trigger": trigger, "sensor": sensor}
         self.clip = clip
         self._set_status(recording=True)
@@ -324,10 +317,9 @@ class CameraWorker:
 
     def _track_clip(self, t, jpeg, out):
         """Called every analysed frame: starts, feeds and ends the clip. An item
-        on its way (sf_cart's followed items) keeps a clip going until a moment
+        on its way (following's followed items) keeps a clip going until a moment
         after it was put down."""
         items = out.get("items") or []
-        items = [i for i in items if not i.get("provisional")]   # the surface has not judged it yet
         moving = [i for i in items if i["state"] == "held"]
         clip = self.clip
         if clip:
@@ -336,7 +328,7 @@ class CameraWorker:
             oldest = self.ring[0][0] if self.ring else t
             start = min(i["pickT"] for i in moving) - ITEM_PREROLL_S
             start = max(start, self.last_clip_end, oldest)
-            clip = self._new_clip(start, getattr(sf_engine.cfg, "item_label", "Item moved"), "item", None, None)
+            clip = self._new_clip(start, getattr(engine.cfg, "item_label", "Item moved"), "item", None, None)
         if clip is None:
             return
 
@@ -353,7 +345,7 @@ class CameraWorker:
             done = t >= clip["fixed_end"]
         else:                                        # every way has ended a while ago, or too long
             quiet = all(t - until > QUIET_S for until in clip["busy"].values())
-            done = quiet or t - clip["start"] >= sf_engine.cfg.clip_max_seconds
+            done = quiet or t - clip["start"] >= engine.cfg.clip_max_seconds
         if done:
             self._finish_clip()
 
@@ -367,7 +359,7 @@ class CameraWorker:
             return "no picture"
         t = time.time()
         start = max(t - SENSOR_PREROLL_S, self.last_clip_end, self.ring[0][0])
-        self._new_clip(start, label, "sensor", sensor_name, start + sf_engine.cfg.clip_seconds)
+        self._new_clip(start, label, "sensor", sensor_name, start + engine.cfg.clip_seconds)
         return "started"
 
     def _finish_clip(self):
@@ -389,10 +381,10 @@ class CameraWorker:
         started_ms = int(clip["start"] * 1000)
         cid, rel = store.new_file(self.id, started_ms)
         path = os.path.join(store.data_dir, rel)
-        end = min(clip["end"], max(clip["frames"][-1][0] + 1 / sf_engine.cfg.camera_fps, clip["start"] + 1))
+        end = min(clip["end"], max(clip["frames"][-1][0] + 1 / engine.cfg.camera_fps, clip["start"] + 1))
         try:
             await asyncio.to_thread(encode_mp4, clip["frames"], clip["start"], end,
-                                    sf_engine.cfg.camera_fps, path)
+                                    engine.cfg.camera_fps, path)
         except Exception as e:  # a clip that can't be written must not stop the camera
             print(f"[camera] {self.camera['name']}: clip not saved: {e}")
             return

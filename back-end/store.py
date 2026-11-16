@@ -1,7 +1,7 @@
 """
-sf_store.py — what the server keeps on disk, as plain JSON next to the clips:
+store.py — what the server keeps on disk, as plain JSON next to the clips:
 
-    <data>/cameras.json               registered cameras, with their shelf and checkout zones
+    <data>/cameras.json               registered cameras
     <data>/clips.json                 evidence clip index (newest last)
     <data>/clips/<camera>/<day>/<time>_<id>.mp4
 
@@ -55,7 +55,7 @@ def _read_json(path, default):
 
 class CameraStore:
     """Registered cameras: {id, name, location, source (rtsp|usb), url,
-    enabled, note, zones (shelf), checkoutZones, createdAt}."""
+    enabled, note, createdAt}."""
 
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "cameras.json")
@@ -104,23 +104,9 @@ class CameraStore:
                 "url": url,
                 "enabled": bool(incoming.get("enabled", True)),
                 "note": str(incoming.get("note") or "").strip(),
-                "zones": old["zones"] if old else [],
-                "checkoutZones": old.get("checkoutZones", []) if old else [],
                 "createdAt": old["createdAt"] if old else int(time.time() * 1000),
             }
             self.cameras = [camera if c is old else c for c in self.cameras] if old else [*self.cameras, camera]
-            _write_json(self.path, self.cameras)
-            return dict(camera)
-
-    def set_zones(self, cid, zones, checkout=None):
-        """Shelf zones, and checkout zones unless checkout is None (kept)."""
-        with self.lock:
-            camera = next((c for c in self.cameras if c["id"] == cid), None)
-            if camera is None:
-                raise ValueError("That camera no longer exists.")
-            camera["zones"] = zones
-            if checkout is not None:
-                camera["checkoutZones"] = checkout
             _write_json(self.path, self.cameras)
             return dict(camera)
 
@@ -132,7 +118,9 @@ class CameraStore:
 
 def public_camera(camera):
     """What a browser may see: no password."""
-    return {"checkoutZones": [], **camera, "url": redact(camera["url"])}
+    # zones / checkoutZones: left in cameras.json by older versions, no longer used
+    shown = {k: v for k, v in camera.items() if k not in ("zones", "checkoutZones")}
+    return {**shown, "url": redact(camera["url"])}
 
 
 class ClipStore:

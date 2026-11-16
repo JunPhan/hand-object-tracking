@@ -3,31 +3,30 @@ server.py — the dashboard's server: what people pick up in front of the
 cameras, and where they put it, for several cameras at once, around the clock.
 
     cameras (RTSP / HTTP-MJPEG, or USB on this machine)
-        -> one CameraWorker each (sf_cameras): newest frame, --camera-fps cap
-        -> one GPU engine for all (sf_engine): YOLOv8-pose batched across
+        -> one CameraWorker each (cameras): newest frame, --camera-fps cap
+        -> one GPU engine for all (engine): YOLOv8-pose batched across
            cameras, ByteTrack per camera
-        -> the item following (sf_cart, shopcart/) beside the engine: when a
+        -> the item following (following, tracking/) beside the engine: when a
            hand picks something up and puts it down (VideoMAE on SSv2, Hands23),
-           each item followed (cart_follow): its path while held, where it was
-           put down (or put back, paid at a checkout zone, carried out of the
-           picture)
+           each item followed (follow): its path while held, where it was
+           put down (or carried out of the picture)
         -> picture + people + items on the move to every browser that watches,
            and an H.264 clip on disk of each item's way, the path drawn on it
            (at most --clip-max-seconds)
-    sensors (sf_sensors): door, motion, EAS gate, shelf weight, temperature;
+    sensors (sensors): door, motion, EAS gate, shelf weight, temperature;
         simulated here or sent by a device; a sensor linked to a camera makes
         it cut a clip when it triggers
-    data (sf_store, sf_sensors): <data-dir>/cameras.json, clips.json, clips/...,
+    data (store, sensors): <data-dir>/cameras.json, clips.json, clips/...,
         sensors.json, sensor_events.jsonl
 
 The browser is only a viewer: closing it changes nothing. Cameras run while
 they are enabled.
 
 Weights ship beside this file (model/: yolov8n-pose.pt and the item models of
-shopcart/cart_vision, downloaded on first use or ahead of time with
-`python shopcart/cart_vision.py --fetch`; --model-dir points elsewhere). The
+tracking/item_models, downloaded on first use or ahead of time with
+`python tracking/item_models.py --fetch`; --model-dir points elsewhere). The
 action model (VideoMAE) comes from HuggingFace on first use; the hand model
-(Hands23) needs detectron2 and its weights in third_party/ (shopcart/README.md).
+(Hands23) needs detectron2 and its weights in third_party/ (tracking/README.md).
 Python 3.12 with the packages in requirements.txt (CUDA torch, ultralytics,
 transformers, PyAV, websockets):
 
@@ -47,9 +46,6 @@ Protocol (WebSocket, JSON text + binary)
        list_usb                          -> [{index, name, usedBy}]: cameras on this machine,
                                             in usb:N order (only listed, none switched on)
        delete_camera {id}                   clips stay
-       set_camera_zones {id, zones, checkout?}   surface polygons, normalized 0-1 (used with
-                                            --surfaces zones). checkout: floor where items are
-                                            paid; left out = kept
        watch {cameraIds}                    replaces the set this connection watches
        list_clips                        -> [clip], newest first
        get_clip {id}                     -> reply {size, mimeType} followed by ONE binary = the MP4
@@ -74,14 +70,14 @@ Protocol (WebSocket, JSON text + binary)
   "Test connection" (one stream, its own session):
        start_session {source {kind: rtsp|usb, url, cameraId?}} -> session_started {sessionId}
        stream_frame {frameIndex, timestampMs, boxes, items} + JPEG (read by the server), error {message}
-       set_zones {sessionId, zones, checkout?}, end_session {sessionId}
+       end_session {sessionId}
 
 Box: x1,y1,x2,y2,conf (normalized), trackId, keypoints (17 x [x, y, conf], normalized).
 Clips carry trigger (item | sensor) and items (below, with pickOffsetMs / endOffsetMs
 into the clip).
 
 Item (camera_frame / stream_frame "items"): id, trackId (who took it), state
-(held | placed | returned | paid | gone | lost), certain, pickT / endT (server
+(held | placed | gone), certain, pickT / endT (server
 clock, s; endT null while held), path ([[x, y], ...] normalized, at most 80
 points; its last point is the item now while held), end ([x, y] where it
 ended, or null), box (the item's box or null), label (the detector's guess).
@@ -104,17 +100,17 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 # RTSP over TCP: UDP drops packets on busy networks and smears the picture. Set before
-# anything imports cv2 (sf_cameras below).
+# anything imports cv2 (cameras below).
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
 
 import torch  # noqa: E402
 import websockets  # noqa: E402
 
-import sf_cart  # noqa: E402
-import sf_engine  # noqa: E402
-from sf_cameras import CameraWorker, StreamSource, describe, display_jpeg, list_usb_cameras  # noqa: E402
-from sf_sensors import SensorHub, SensorStore  # noqa: E402
-from sf_store import (STREAM_SCHEMES, USB_PATTERN, CameraStore, ClipStore,  # noqa: E402
+import following  # noqa: E402
+import engine  # noqa: E402
+from cameras import CameraWorker, StreamSource, describe, display_jpeg, list_usb_cameras  # noqa: E402
+from sensors import SensorHub, SensorStore  # noqa: E402
+from store import (STREAM_SCHEMES, USB_PATTERN, CameraStore, ClipStore,  # noqa: E402
                       public_camera, unredact)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -307,19 +303,6 @@ async def handle_request(hub, viewer, msg):
             return hub.sensors.ingest(msg.get("sensorId"), msg.get("payload"))
         except ValueError as e:
             raise RequestError(str(e))
-    if kind == "set_camera_zones":
-        try:
-            zones = sf_engine.parse_zones(msg.get("zones"))
-            checkout = sf_engine.parse_zones(msg["checkout"]) if "checkout" in msg else None
-            camera = hub.cameras.set_zones(msg.get("id"), [z.tolist() for z in zones],
-                                           None if checkout is None else [z.tolist() for z in checkout])
-        except (ValueError, TypeError) as e:
-            raise RequestError(str(e))
-        worker = hub.workers.get(camera["id"])
-        if worker:
-            worker.set_zones(camera["zones"], camera.get("checkoutZones", []))
-        hub.broadcast({"type": "cameras_changed"})
-        return hub.view(camera)
     if kind == "list_usb":
         names = await asyncio.to_thread(list_usb_cameras)
         used = {c["url"]: c["name"] for c in hub.cameras.all() if c["source"] == "usb"}
@@ -370,11 +353,11 @@ async def pump_stream(send, sess, source):
         if seq == seen or frame is None:
             continue
         seen = seq
-        out = await asyncio.wrap_future(sf_engine.engine.submit(sess, t, frame))
+        out = await asyncio.wrap_future(engine.engine.submit(sess, t, frame))
         if out is None:
             continue
-        if sf_cart.enabled():
-            await asyncio.to_thread(sf_cart.apply, sess, t, frame, out)
+        if following.enabled():
+            await asyncio.to_thread(following.apply, sess, t, frame, out)
         ts_ms = int(t * 1000)
         jpeg = await asyncio.to_thread(display_jpeg, frame)
         await send.pair({"type": "stream_frame", "frameIndex": seq, "timestampMs": ts_ms,
@@ -454,7 +437,7 @@ def make_handler(hub):
                                            "its picture is on the Monitor page")
                             continue
                     sid = uuid.uuid4().hex[:12]
-                    sess = await asyncio.to_thread(sf_engine.Session, sid)
+                    sess = await asyncio.to_thread(engine.Session, sid)
                     sessions[sid] = sess
                     stream = StreamSource(url)
                     mine[sid] = (stream, asyncio.create_task(pump_stream(send, sess, stream)))
@@ -467,18 +450,6 @@ def make_handler(hub):
                         hub.sensors.ingest(msg.get("sensorId"), msg.get("payload"))
                     except ValueError as e:
                         await send_err(f"sensor reading refused: {e}")
-
-                elif kind == "set_zones":
-                    s = sessions.get(msg.get("sessionId"))
-                    if s is None:
-                        await send_err(f"unknown sessionId {msg.get('sessionId')}")
-                        continue
-                    try:
-                        s.zones = sf_engine.parse_zones(msg.get("zones"))
-                        if "checkout" in msg:
-                            s.checkout = sf_engine.parse_zones(msg["checkout"])
-                    except (ValueError, TypeError) as e:
-                        await send_err(f"bad zones: {e}")
 
                 elif kind == "end_session":
                     sid = msg.get("sessionId")
@@ -512,30 +483,20 @@ async def main():
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     p.add_argument("--conf", type=float, default=0.4, help="person detection confidence")
-    # The item following (sf_cart, shopcart/).
+    # The item following (following, tracking/).
     p.add_argument("--no-follow", dest="follow", action="store_false",
                    help="do not follow items (pose and tracking only, no item clips)")
     p.add_argument("--no-item-models", dest="item_models", action="store_false",
                    help="follow items by the hand only, without YOLOE / SAM 2 / VitTrack "
-                        "(shopcart/cart_vision; weights in --model-dir)")
+                        "(tracking/item_models; weights in --model-dir)")
     p.add_argument("--item-keep", type=float, default=120.0,
                    help="seconds an item stays drawn after it was put down (its way only 15 s)")
     p.add_argument("--item-label", default="Item moved", help="label of an item clip")
-    p.add_argument("--surfaces", choices=("anywhere", "zones"), default="anywhere",
-                   help="where items lie: anywhere (a lab: desks, cabinets, shelves; the whole picture "
-                        "is watched, no zones needed) or only in the cameras' surface zones")
-    p.add_argument("--no-actions", dest="actions", action="store_false",
-                   help="decide picks and put-downs by the reach + surface-change rules instead of the "
-                        "action model (VideoMAE on Something-Something v2, shopcart/cart_action) and "
-                        "the hand model (Hands23, shopcart/cart_hands)")
     p.add_argument("--debug-timing", action="store_true",
                    help="every 5 s per camera: fps and the median / max ms of each step "
-                        "(engine = pose + tracking, cart = item following, jpeg)")
-    p.add_argument("--debug-reach", action="store_true",
-                   help="with --no-actions: print, for every wrist inside a surface zone, whether it "
-                        "counts as a reach and why not (wrist confidence, distance from the hips, elbow angle)")
-    p.add_argument("--cart-dir", default=os.path.join(HERE, "shopcart"),
-                   help="the shopcart folder (cart.py and its modules)")
+                        "(engine = pose + tracking, items = item following, jpeg)")
+    p.add_argument("--tracking-dir", default=os.path.join(HERE, "tracking"),
+                   help="the tracking folder (item_tracker.py and its modules)")
     # Dashboard and cameras.
     p.add_argument("--camera-fps", type=float, default=15,
                    help="frames per second each camera is analysed at (the GPU is shared)")
@@ -557,26 +518,23 @@ async def main():
 
     if a.follow:
         try:
-            a.cart_dir = sf_cart.load(a.cart_dir)
+            a.tracking_dir = following.load(a.tracking_dir)
         except ImportError as e:
             raise SystemExit(str(e))
-    sf_engine.load(a)
+    engine.load(a)
     if a.follow and a.item_models:
-        sf_cart.preload_vision()
-    if a.follow and a.actions:
-        sf_cart.preload_actions()
-        sf_cart.preload_hands()
+        following.preload_vision()
+    if a.follow:
+        following.preload_actions()
+        following.preload_hands()
     os.makedirs(a.data_dir, exist_ok=True)
     hub = Hub(CameraStore(a.data_dir), ClipStore(a.data_dir))
 
     print(f"pose: {a.yolo_weights}  device={a.device}  camera_fps={a.camera_fps}")
     if a.follow:
-        where = "anywhere in the picture" if a.surfaces == "anywhere" else "from surface zones only"
-        print(f"items: followed {where} ({a.cart_dir}), kept {a.item_keep:.0f}s; models: "
+        print(f"items: followed anywhere in the picture ({a.tracking_dir}), kept {a.item_keep:.0f}s; "
+              "picks / put-downs: VideoMAE-SSv2 + Hands23; item boxes: "
               + ("YOLOE-11s-pf + SAM 2.1-t + VitTrack" if a.item_models else "off, by the hand only"))
-        print("picks / put-downs: " + ("VideoMAE-SSv2 action model + Hands23 hand model "
-                                       "(--no-actions: the rules)" if a.actions
-                                       else "reach + surface-change rules"))
     else:
         print("items: not followed")
     print(f"data: {a.data_dir}")

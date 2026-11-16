@@ -13,7 +13,6 @@ import type {
   NewUser,
   Sensor,
   SensorPatch,
-  ShelfZone,
   User,
   UserPatch,
 } from '../domain/types';
@@ -48,8 +47,6 @@ export interface CamerasApi {
   create(camera: NewCamera): Promise<Camera>;
   update(id: string, patch: CameraPatch): Promise<Camera>; // fields left out stay as they are
   remove(id: string): Promise<void>; // its clips stay
-  // Shelf zones; checkout zones too when given (left out: kept as they are).
-  setZones(id: string, zones: ShelfZone[], checkout?: ShelfZone[]): Promise<Camera>;
   usbDevices(): Promise<UsbDevice[]>; // cameras plugged into the server machine
 }
 

@@ -7,19 +7,20 @@ export type PathLayer = 'all' | 'moving' | 'off'; // moving = only items in some
 
 export interface OverlayPrefs {
   people: PeopleLayer;
-  zones: boolean;
   paths: PathLayer;
 }
 
 // Calm by default: people as boxes, every item path.
-export const DEFAULT_OVERLAY: OverlayPrefs = { people: 'box', zones: true, paths: 'all' };
+export const DEFAULT_OVERLAY: OverlayPrefs = { people: 'box', paths: 'all' };
 
 const KEY = 'anomaly.overlay';
 
 function load(): OverlayPrefs {
   try {
     const raw = window.localStorage.getItem(KEY);
-    return raw ? { ...DEFAULT_OVERLAY, ...(JSON.parse(raw) as Partial<OverlayPrefs>) } : DEFAULT_OVERLAY;
+    if (!raw) return DEFAULT_OVERLAY;
+    const saved = JSON.parse(raw) as Partial<OverlayPrefs>;
+    return { people: saved.people ?? DEFAULT_OVERLAY.people, paths: saved.paths ?? DEFAULT_OVERLAY.paths };
   } catch {
     return DEFAULT_OVERLAY;
   }

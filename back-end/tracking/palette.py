@@ -1,11 +1,10 @@
 """
-cart_palette.py — what an item looks like, as a few colours.
+palette.py — what an item looks like, as a few colours.
 
 At CCTV resolution an item in a hand is a handful of pixels: too few to say
-what it is, enough to say what colour it is. When the shelf shows that
-something was taken, the pixels that disappeared are the item; a hand whose
-patch is full of those colours (and not of the hand's own, empty colours) is
-carrying it.
+what it is, enough to say what colour it is. The tracker tells people apart
+by the colours of their clothes (a track id lost and found again), and a
+put-down spot is checked against the item's colours when they are known.
 
 Colours are CIE Lab with L halved: lighting changes move L far more than a/b,
 and a dark red box should still match itself under a shadow.

@@ -1,5 +1,5 @@
 """
-sf_sensors.py — IoT sensors next to the cameras: door contacts, PIR motion,
+sensors.py — IoT sensors next to the cameras: door contacts, PIR motion,
 EAS anti-theft gates, shelf weight pads, temperature.
 
 Every reading follows one contract, whatever brings it in:

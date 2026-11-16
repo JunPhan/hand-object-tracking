@@ -93,7 +93,7 @@ export function CameraFormDialog({ camera, cameras, health, onSave, onClose }: C
                 setName(e.target.value);
                 setNameError(null);
               }}
-              placeholder="e.g. Checkout 1"
+              placeholder="e.g. Lab bench"
               aria-invalid={nameError !== null}
             />
           </Field>

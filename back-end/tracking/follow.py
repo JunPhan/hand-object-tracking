@@ -1,12 +1,11 @@
 """
-cart_follow.py — follow an item from the moment it leaves the shelf to where
-it is put down, and draw the way it went.
+follow.py — follow an item from the moment it is picked up to where it is
+put down, and draw the way it went.
 
-Once the shelf shows that a hand took something (cart_shelf, cart.py's
-"pick"), the item is wherever that hand is: its path is the hand's tip (the
-wrist pushed a little past it, along the forearm), from the moment the hand
-came out of the shelf zone. When the item's colours show in the other hand
-(cart.py's held test), the path follows that hand instead.
+Once a pick is seen (item_tracker.py: VideoMAE or Hands23), the item is where
+the hand model sees it held (held_at), else where its box is (item_models),
+else wherever the hand that took it is: the hand's tip (the wrist pushed a
+little past it, along the forearm).
 
 Put down = the hand stays still somewhere for a moment, then goes away, and
 the spot it held is different now from what it was before the hand came,
@@ -20,18 +19,16 @@ the item's colours are known, the new pixels have them:
         same / never seen again          ->  forgotten, the item is still followed
 
 A background picture of the whole frame is kept up to date wherever no
-person covers it (cart_shelf.person_mask), so a crop taken while a hand is
+person covers it (skeleton.person_mask), so a crop taken while a hand is
 over a spot shows the spot as it was before the hand came.
 
-Other ends of a path: put back on a shelf (cart.py "returned"), paid at a
-checkout zone, carried out of the picture with the person ("gone"), or the
-hands showed empty with no put-down seen ("lost").
+The other end of a path: carried out of the picture with the person ("gone").
 
-With models (cart_vision: YOLOE finds the item by the hand, SAM 2 tightens
+With models (item_models: YOLOE finds the item by the hand, SAM 2 tightens
 its box, VitTrack follows it), the path is the item's own box centre, and a
 put-down is: the box stops, the hand leaves it, and the pixels in it are
 static foreground of a dual background (Porikli et al. 2008: unlike a slow
-background, already part of a fast one). The hand-only rules above stay as
+background, already part of a fast one). The hand-only rule above stays as
 the fallback whenever no box is being tracked.
 """
 
@@ -41,7 +38,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-import cart_palette as pal
+import palette as pal
 
 HANDS = (("left", 7, 9), ("right", 8, 10))   # side, elbow, wrist
 WRIST_CONF = 0.3
@@ -74,7 +71,7 @@ class Params:
     max_points: int = 600       # per path, oldest thinned out
     keep_s: float = 120.0       # an ended item stays drawn this long (where it ended) ...
     path_keep_s: float = 15.0   # ... its way only this long: then just a numbered dot where it lies
-    # with models (cart_vision)
+    # with models (item_models)
     find_every: float = 1.0     # s between tries to find the item by the hand
     near_hand: float = 1.5      # torso lengths: a moving box farther from the hand is a tracker gone astray
     lost_frames: int = 3        # misses in a row = the tracker lost the item
@@ -97,7 +94,7 @@ class Params:
     jump_frames: int = 5        # ... ignored unless it lasts this many frames (a real relocation)
     held_s: float = 2.5         # a place from the hand model (Hands23, held_at) this recent is the path;
                                 # the hand tip, VitTrack and the stillness rule wait meanwhile (it also
-                                # covers the wait before a put-down is final, cart_hands merge_s)
+                                # covers the wait before a put-down is final, hand_model merge_s)
 
 
 @dataclass
@@ -118,10 +115,10 @@ class Spot:
 
 @dataclass
 class Trail:
-    item: object                # cart.Item
-    person: object              # cart.Person (the same object across a rejoin)
+    item: object                # item_tracker.Item
+    person: object              # item_tracker.Person (the same object across a rejoin)
     path: list = field(default_factory=list)   # [(t, x, y)] px
-    state: str = "held"         # held | placed | returned | paid | gone | lost
+    state: str = "held"         # held | placed | gone
     end: tuple | None = None    # (x, y) px where it ended
     t_end: float | None = None
     still: tuple | None = None  # (t, x, y): where the hand has been still since t
@@ -130,12 +127,11 @@ class Trail:
     last_tip: float = -1e9
     person_gone: bool = False
     t_gone: float | None = None
-    provisional: bool = False   # started when the hand left the shelf; the shelf has not judged yet
     recent: deque = field(default_factory=lambda: deque(maxlen=5))   # last hand tips, for the median
     smooth_at: tuple | None = None       # the eased position (x, y)
     jumps: int = 0                       # path points in a row too far to be a move
     far_since: float | None = None       # since when the box has been away from the hand
-    # with models (cart_vision)
+    # with models (item_models)
     tracker: object = None      # VitTrack on the item
     box: tuple | None = None    # (x1, y1, x2, y2) px, the item's box this frame (or where it ended)
     label: str | None = None    # YOLOE's name for it (prompt-free vocabulary: a hint, often wrong)
@@ -144,7 +140,7 @@ class Trail:
     box_still: tuple | None = None       # (t, cx, cy): the box has stayed here since t
     hand_away_since: float | None = None
     torso: float = 40.0
-    # with the hand model (cart_hands, Hands23): the object seen held in the hand
+    # with the hand model (hand_model, Hands23): the object seen held in the hand
     held: tuple | None = None   # (t, x, y, box) of its newest look
     held_used: float = -1e9     # the newest look already on the path
 
@@ -178,7 +174,7 @@ class Follower:
 
     def __init__(self, params=None, vision=None):
         self.p = params or Params()
-        self.vision = vision        # cart_vision.Vision, or None: the hand stands for the item
+        self.vision = vision        # item_models.Vision, or None: the hand stands for the item
         self.bg = None
         self.valid = None
         self.bg_long = self.bg_short = None
@@ -186,7 +182,7 @@ class Follower:
         self.trails = []
         self.now = 0.0
         self.reattached = []        # (trail, old person) whose item a new track id now holds, this frame
-        self.same_body = None       # (lost person, candidate) -> dressed alike? (cart.py sets it)
+        self.same_body = None       # (lost person, candidate) -> dressed alike? (item_tracker.py sets it)
 
     # ------------------------------------------------------------------ scene
     def scene(self, img_lab, covered):
@@ -242,7 +238,7 @@ class Follower:
 
     def tips(self, t, person, kp):
         """Every frame, every person: where the hands are (kept so a path can
-        start back when the hand left the shelf, before the pick was confirmed)."""
+        start back from before the pick was judged)."""
         for side, _, _ in HANDS:
             tip = hand_tip(kp, side)
             if tip is not None:
@@ -266,21 +262,11 @@ class Follower:
         if tr is not None and tr.active and (tr.held is None or t > tr.held[0]):
             tr.held = (t, float(point[0]), float(point[1]), None if box is None else tuple(box))
 
-    def cancel(self, item):
-        """A provisional way whose reach took nothing after all: forget it."""
-        self.trails = [tr for tr in self.trails if tr.item is not item]
-
     def trail_of(self, item):
         for tr in self.trails:
             if tr.item is item:
                 return tr
         return None
-
-    def pending(self, item):
-        """Has the hand just left a spot where this item may lie? (Its hands
-        look empty then; wait for the spot's verdict.)"""
-        tr = self.trail_of(item)
-        return tr is not None and tr.active and bool(tr.spots)
 
     def finish(self, t, item, state, point=None):
         tr = self.trail_of(item)
@@ -305,9 +291,9 @@ class Follower:
                     tr.spots.append(tr.spot)
                     tr.spot = None
 
-    def update(self, t, img_lab, covered, seen, shelf_in, img_bgr=None, img_full=None):
-        """seen: {id(person): (kp, torso px, person)} this frame; shelf_in(point) -> bool;
-        img_bgr: the same frame in BGR, for the models (cart_vision); img_full: that
+    def update(self, t, img_lab, covered, seen, img_bgr=None, img_full=None):
+        """seen: {id(person): (kp, torso px, person)} this frame;
+        img_bgr: the same frame in BGR, for the models (item_models); img_full: that
         frame at a higher resolution, where the models crop (coordinates stay img_bgr's).
         -> [(trail, "placed" | "gone", point)] ended this frame."""
         self.now = t
@@ -395,13 +381,13 @@ class Follower:
                     # ... but the hand's own put-down rule keeps watching: a tracker
                     # that slid onto the hand letting the item go (the hand covers it
                     # then) moves with the hand and never rests where the item lies
-                    self._stillness(t, tr, img_lab, tip, torso, shelf_in(tip))
+                    self._stillness(t, tr, img_lab, tip, torso)
                     continue
                 if tr.box_still is not None and t - tr.box_still[0] >= 0.3:
                     continue                 # the item rests and the hand leaves: the way stops here
                 # ... unless it disagrees with the hand: switching between the two zigzags
             self._add(tr, t, tip[0], tip[1], torso)
-            self._stillness(t, tr, img_lab, tip, torso, shelf_in(tip))
+            self._stillness(t, tr, img_lab, tip, torso)
 
         for tr, how, point in ended:
             self.finish(t, tr.item, how, point)
@@ -542,15 +528,12 @@ class Follower:
         tr.spots = tr.spots[-3:]
         tr.spot, tr.still = None, None
 
-    def _stillness(self, t, tr, img_lab, tip, torso, in_shelf):
+    def _stillness(self, t, tr, img_lab, tip, torso):
         if tr.spot is not None:
             if np.hypot(tip[0] - tr.spot.point[0], tip[1] - tr.spot.point[1]) > 1.1 * tr.spot.r:
                 self._leave(t, tr)
             else:
                 return
-        if in_shelf:            # a shelf: cart.py's shelf watch judges what goes back there
-            tr.still = None
-            return
         if tr.still is None or np.hypot(tip[0] - tr.still[1], tip[1] - tr.still[2]) > self.p.still_r * torso:
             tr.still = (t, *tip)
             return
@@ -614,15 +597,10 @@ class Follower:
         return float(x0 + xs.mean()), float(y0 + ys.mean())
 
     # ------------------------------------------------------------------ out
-    def snapshot(self, w, h, max_points=80, skip_provisional=False):
-        """Trails for drawing, normalized 0-1: newest path points kept when thinned.
-        skip_provisional: leave out ways the shelf has not judged yet (they appear
-        whole once a take is confirmed, from where the hand left; anywhere, every
-        arm out starts one, and most are no take)."""
+    def snapshot(self, w, h, max_points=80):
+        """Trails for drawing, normalized 0-1: newest path points kept when thinned."""
         out = []
         for tr in self.trails:
-            if skip_provisional and tr.provisional:
-                continue
             pts = tr.path
             if not tr.active and tr.t_end is not None and self.now - tr.t_end > self.p.path_keep_s:
                 pts = []                 # long ended: only where it lies
@@ -640,7 +618,6 @@ class Follower:
                 "trackId": int(tr.person.tid),
                 "state": tr.state,
                 "certain": bool(tr.item.certain),
-                "provisional": tr.provisional,
                 "pickT": round(float(tr.item.t_pick), 2),
                 "endT": None if tr.t_end is None else round(float(tr.t_end), 2),
                 "path": [[round(x / w, 4), round(y / h, 4)] for _, x, y in pts],

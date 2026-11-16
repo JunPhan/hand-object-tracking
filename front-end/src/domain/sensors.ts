@@ -1,5 +1,5 @@
 // Pure sensor rules and words, shared by the Sensors page and the API layer.
-// Mirrors TYPES in back-end/sf_sensors.py.
+// Mirrors TYPES in back-end/sensors.py.
 import type { SensorType } from './types';
 
 interface SensorTypeInfo {

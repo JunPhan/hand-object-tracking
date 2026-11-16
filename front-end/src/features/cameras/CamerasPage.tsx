@@ -113,7 +113,6 @@ export function CamerasPage() {
               <th className={thClass}>Name</th>
               <th className={thClass}>Location</th>
               <th className={thClass}>Source</th>
-              <th className={thClass}>Shelf zones</th>
               <th className={thClass}>Clips</th>
               <th className={thClass}>Status</th>
               <th className={thClass} />
@@ -130,7 +129,6 @@ export function CamerasPage() {
                 <td className={tdClass}>
                   <span title={camera.source === 'rtsp' ? camera.url : undefined}>{describeSource(camera)}</span>
                 </td>
-                <td className={tdClass}>{camera.zones.length || <span className="text-dim">none</span>}</td>
                 <td className={tdClass}>
                   {clipCounts[camera.id] ? (
                     <Link to={`/clips?camera=${camera.id}`} className="underline hover:text-ink">

@@ -3,7 +3,7 @@ record_camera.py — save a camera's raw picture (no drawings) to a video file,
 to replay later through the item follower offline:
 
     python record_camera.py "Camera 3" --seconds 180
-    python shopcart/cart_video.py data/recordings/<file>.mp4 --anywhere
+    python tracking/run_video.py data/recordings/<file>.mp4
 
 The camera is looked up by name or id in data/cameras.json (its RTSP URL or
 usb:N). An RTSP camera can be recorded while the server watches it; a USB
@@ -24,7 +24,7 @@ from fractions import Fraction
 import av
 import cv2
 
-from sf_store import USB_PATTERN
+from store import USB_PATTERN
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 

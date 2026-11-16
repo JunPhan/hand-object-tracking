@@ -1,7 +1,7 @@
 // Cameras, clips and sensors live on the detection server. Roles are still checked
 // here, against the browser-side session, before anything goes out: the
 // server itself has no sign-in yet (it listens on 127.0.0.1 only).
-import type { Camera, Clip, Sensor, ShelfZone } from '../../domain/types';
+import type { Camera, Clip, Sensor } from '../../domain/types';
 import type { CameraListing, CamerasApi, SensorListing, SensorsApi } from '../appApi';
 import type { ClipStore } from '../clipStore';
 import { requireSession } from '../mock/mockAppApi';
@@ -12,7 +12,7 @@ type ServerCamera = Camera & { status: CameraHealth };
 
 // The camera without its live status (that goes to the health map).
 function toCamera(listed: ServerCamera): Camera {
-  const camera: Camera & { status?: CameraHealth } = { ...listed, checkoutZones: listed.checkoutZones ?? [] };
+  const camera: Camera & { status?: CameraHealth } = { ...listed };
   delete camera.status;
   return camera;
 }
@@ -45,12 +45,6 @@ export const serverCamerasApi: CamerasApi = {
   async remove(id) {
     await requireSession('cameras.manage');
     await client().request('delete_camera', { id });
-  },
-
-  async setZones(id: string, zones: ShelfZone[], checkout?: ShelfZone[]) {
-    await requireSession('zones.edit');
-    const payload = checkout ? { id, zones, checkout } : { id, zones };
-    return toCamera(await client().request<ServerCamera>('set_camera_zones', payload));
   },
 
   async usbDevices() {

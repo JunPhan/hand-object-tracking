@@ -1,13 +1,11 @@
 import type { ReactNode, RefObject } from 'react';
 import type { CameraHealth } from '../../../api/types';
-import type { Camera, ZonePoint } from '../../../domain/types';
+import type { Camera } from '../../../domain/types';
 import type { OverlayPrefs } from '../overlayPrefs';
 import { DEFAULT_OVERLAY } from '../overlayPrefs';
 import type { FeedFrame } from '../useCameraFeed';
-import type { ZoneDraft } from '../useZoneDraft';
 import { ItemTrails } from './ItemTrails';
 import { PeopleOverlay } from './PeopleOverlay';
-import { ZoneDrawLayer, ZoneShapes } from './ShelfZones';
 
 interface CameraTileProps {
   camera: Camera;
@@ -15,8 +13,6 @@ interface CameraTileProps {
   canvasRef: RefObject<HTMLCanvasElement | null>;
   frame: FeedFrame | null;
   overlay?: OverlayPrefs; // which layers to draw over the picture
-  zoneDraft?: ZoneDraft | null; // while zones are being drawn (focused view)
-  onAddZonePoint?: (point: ZonePoint) => void;
   onOpen?: () => void; // grid: open this camera large
 }
 
@@ -32,16 +28,13 @@ function Notice({ tone, children }: { tone: 'dim' | 'alarm'; children: ReactNode
   );
 }
 
-// One camera as an NVR tile: picture, people, the items they picked up, zones
-// and an OSD with its name, the frame's own time, state, fps and clip recording.
+// One camera as an NVR tile: picture, people, the items they picked up and an OSD with its name, the frame's own time, state, fps and clip recording.
 export function CameraTile({
   camera,
   health,
   canvasRef,
   frame,
   overlay = DEFAULT_OVERLAY,
-  zoneDraft,
-  onAddZonePoint,
   onOpen,
 }: CameraTileProps) {
   const live = health.state === 'live';
@@ -79,10 +72,6 @@ export function CameraTile({
           }}
         >
           <canvas ref={canvasRef} className={`h-full w-full ${showPicture ? '' : 'invisible'}`} />
-          {/* while zones are being drawn they always show, whatever the toolbar says */}
-          {showPicture && !zoneDraft && overlay.zones && (
-            <ZoneShapes zones={camera.zones} checkout={camera.checkoutZones} />
-          )}
           {showPicture && overlay.people !== 'off' && (
             <PeopleOverlay boxes={frame.boxes} skeleton={overlay.people === 'skeleton'} />
           )}
@@ -90,9 +79,6 @@ export function CameraTile({
             <ItemTrails
               items={overlay.paths === 'moving' ? frame.items.filter((it) => it.state === 'held') : frame.items}
             />
-          )}
-          {showPicture && zoneDraft && onAddZonePoint && (
-            <ZoneDrawLayer draft={zoneDraft} onAddPoint={onAddZonePoint} />
           )}
         </div>
       </div>

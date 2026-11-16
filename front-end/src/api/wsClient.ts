@@ -1,4 +1,4 @@
-import type { ShelfZone, TrackedItem } from '../domain/types';
+import type { TrackedItem } from '../domain/types';
 import { apiConfig } from './config';
 import type { DetectionBox, DetectionClient, StreamFrame, StreamSource } from './types';
 
@@ -110,12 +110,6 @@ export function createWsClient(): DetectionClient {
     });
   }
 
-  function setShelfZones(sessionId: string, zones: ShelfZone[]) {
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: 'set_zones', sessionId, zones }));
-    }
-  }
-
   async function endSession(sessionId: string) {
     if (socket && socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({ type: 'end_session', sessionId }));
@@ -150,7 +144,6 @@ export function createWsClient(): DetectionClient {
 
   return {
     startSession,
-    setShelfZones,
     endSession,
     onStreamFrame,
     onError,

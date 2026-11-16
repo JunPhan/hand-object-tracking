@@ -39,7 +39,7 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
                 fill="none"
                 stroke={held ? 'var(--color-amber)' : 'var(--color-ink)'}
                 strokeWidth={held ? 1.25 : 1}
-                strokeDasharray={held && !it.provisional ? undefined : '4 3'}
+                strokeDasharray={held ? undefined : '4 3'}
                 strokeLinejoin="round"
                 strokeLinecap="round"
                 vectorEffect="non-scaling-stroke"
@@ -53,7 +53,7 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
         const now = it.path[it.path.length - 1];
         const name = `item ${it.id}`; // the detector's guess at what it is stays in the tooltip: often wrong
         // still in hand: who holds it, and how sure the server is that it is an item at all
-        const holding = `${name} · #${it.trackId}${it.provisional ? ' · checking' : it.certain ? '' : ' · unsure'}`;
+        const holding = `${name} · #${it.trackId}${it.certain ? '' : ' · unsure'}`;
         return (
           <div key={it.id}>
             {it.path.length > 0 && (

@@ -38,8 +38,6 @@ export interface Camera {
   url: string;
   enabled: boolean; // enabled = the server runs it around the clock
   note: string;
-  zones: ShelfZone[]; // surface zones, drawn on the Monitor page (used with the server's --surfaces zones)
-  checkoutZones: ShelfZone[]; // checkout floor: items are marked paid there
   createdAt: number;
 }
 
@@ -48,10 +46,10 @@ export type CameraPatch = Partial<NewCamera>;
 
 export type ClipReview = 'pending' | 'confirmed' | 'false_alarm';
 
-// An item picked up, followed by the server (back-end/shopcart/cart_follow.py):
-// held: in someone's hand now; placed: put down, where it still lies;
-// returned: put back where it was taken from; paid: at a checkout zone; gone:
-// carried out of the picture; lost: the hands showed empty with no put-down seen.
+// An item picked up, followed by the server (back-end/tracking/follow.py):
+// held: in someone's hand now; placed: put down, where it still lies; gone:
+// carried out of the picture. returned / paid / lost: only in clips saved by
+// older versions.
 export type ItemState = 'held' | 'placed' | 'returned' | 'paid' | 'gone' | 'lost';
 
 export interface TrackedItem {
@@ -59,7 +57,6 @@ export interface TrackedItem {
   trackId: number; // the person who took it
   state: ItemState;
   certain: boolean; // a model saw the pick (else: inferred, e.g. from a put-down)
-  provisional?: boolean; // followed since the hand left a zone; the surface has not judged it yet
   pickT: number; // server clock, seconds
   endT: number | null; // null while held
   path: [number, number][]; // normalized 0-1, from where it was taken; last point = the item now while held
@@ -106,7 +103,7 @@ export interface Clip {
 
 export type NewClip = Omit<Clip, 'id' | 'review' | 'reviewedBy' | 'reviewedAt'>;
 
-// IoT sensors the server runs next to the cameras (back-end/sf_sensors.py).
+// IoT sensors the server runs next to the cameras (back-end/sensors.py).
 export type SensorType = 'door' | 'motion' | 'eas_gate' | 'shelf_weight' | 'temperature';
 // sim: the server plays the device (demo); external: a device or MQTT bridge
 // sends readings (topic anomaly/sensors/<id>, payload {value, unit?, battery?, ts?}).
@@ -132,7 +129,3 @@ export type NewSensor = Pick<
 >;
 export type SensorPatch = Partial<NewSensor>;
 
-// A surface (or checkout) zone: polygon in normalized video-frame coordinates
-// (0-1, origin top-left), so it stays put when the camera resolution changes.
-export type ZonePoint = [number, number];
-export type ShelfZone = ZonePoint[];
