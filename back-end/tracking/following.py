@@ -79,7 +79,7 @@ def apply(sess, t, img, out):
 class SessionItems:
     def __init__(self):
         cfg = engine.cfg
-        follow = _tracker.follow.Params(keep_s=getattr(cfg, "item_keep", 120.0))
+        follow = _tracker.follow.Params(keep_s=getattr(cfg, "item_keep", 120.0), find_async=True)
         vision = None
         if getattr(cfg, "item_models", True):    # YOLOE + SAM 2 + VitTrack (tracking/item_models)
             from tracking import item_models
@@ -111,3 +111,11 @@ class SessionItems:
                 where = f" at ({ev['point'][0] / sw:.2f}, {ev['point'][1] / sh:.2f})" if "point" in ev else ""
                 print(f"[item] {sess.sid}: #{ev['trackId']} item {ev.get('item')} {ev['type']}{where}")
         out["items"] = self.tracker.follow.snapshot(sw, sh)
+        if getattr(engine.cfg, "debug_timing", False):
+            # ms per stage of this step, and how busy the picture is
+            ms = {**self.tracker.ms, **{f"follow.{k}": v for k, v in self.tracker.follow.ms.items()}}
+            ms["people n"] = len(people)
+            ms["held n"] = sum(1 for tr in self.tracker.follow.trails if tr.active)
+            out["timing"] = ms
+        self.tracker.ms.clear()
+        self.tracker.follow.ms.clear()

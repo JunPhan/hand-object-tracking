@@ -32,7 +32,9 @@ background, already part of a fast one). The hand-only rule above stays as
 the fallback whenever no box is being tracked.
 """
 
+import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import cv2
@@ -73,6 +75,9 @@ class Params:
     path_keep_s: float = 15.0   # ... its way only this long: then just a numbered dot where it lies
     # with models (item_models)
     find_every: float = 1.0     # s between tries to find the item by the hand
+    find_async: bool = False    # look for it on a worker thread (the server: YOLOE takes 30-300 ms
+                                # and the camera's picture must not wait); offline runs look inline
+                                # so a video gives the same result every run
     near_hand: float = 1.5      # torso lengths: a moving box farther from the hand is a tracker gone astray
     lost_frames: int = 3        # misses in a row = the tracker lost the item
     box_still_s: float = 1.0    # the box stays put this long ...
@@ -136,6 +141,7 @@ class Trail:
     box: tuple | None = None    # (x1, y1, x2, y2) px, the item's box this frame (or where it ended)
     label: str | None = None    # YOLOE's name for it (prompt-free vocabulary: a hint, often wrong)
     next_find: float = 0.0
+    finding: object = None      # (Future, frame it looks at) while YOLOE looks on the worker thread
     misses: int = 0
     box_still: tuple | None = None       # (t, cx, cy): the box has stayed here since t
     hand_away_since: float | None = None
@@ -183,6 +189,8 @@ class Follower:
         self.now = 0.0
         self.reattached = []        # (trail, old person) whose item a new track id now holds, this frame
         self.same_body = None       # (lost person, candidate) -> dressed alike? (item_tracker.py sets it)
+        self.ms = {}                # ms in each item model since the last look (--debug-timing)
+        self.finder = None          # worker thread for find_async (one per camera)
 
     # ------------------------------------------------------------------ scene
     def scene(self, img_lab, covered):
@@ -205,18 +213,20 @@ class Follower:
         self.valid |= seen
         self.lab = img_lab
 
-    def novel_frac(self, box):
+    def novel_frac(self, box, scene=None):
         """Share of the box unlike the slow background (seen pixels only): 0
-        for something that stood there all along."""
-        h, w = self.lab.shape[:2]
+        for something that stood there all along. scene: (lab, bg_long, valid)
+        to judge on instead of the current ones (a copy for the worker thread)."""
+        lab, bg_long, valid_all = scene or (self.lab, self.bg_long, self.valid)
+        h, w = lab.shape[:2]
         x0, y0 = max(0, int(box[0])), max(0, int(box[1]))
         x1, y1 = min(w, int(box[2]) + 1), min(h, int(box[3]) + 1)
         if x1 <= x0 or y1 <= y0:
             return 0.0
-        valid = self.valid[y0:y1, x0:x1]
+        valid = valid_all[y0:y1, x0:x1]
         if valid.sum() < 4:
             return 1.0                   # never seen without someone in front: can't tell, allow
-        d = np.linalg.norm(self.lab[y0:y1, x0:x1] - self.bg_long[y0:y1, x0:x1], axis=2)
+        d = np.linalg.norm(lab[y0:y1, x0:x1] - bg_long[y0:y1, x0:x1], axis=2)
         return float(((d > self.p.diff) & valid).sum() / valid.sum())
 
     def static_frac(self, box, covered):
@@ -438,18 +448,49 @@ class Follower:
         p, v = self.p, self.vision
         if tr.tracker is None:
             tr.box = None
-            if tip is not None and t >= tr.next_find:
+            found, at = None, img_bgr
+            if tr.finding is not None:
+                future, at = tr.finding
+                if not future.done():
+                    return None
+                tr.finding = None
+                try:
+                    found = future.result()
+                except Exception as e:  # noqa: BLE001  a failed look is a look that found nothing
+                    print(f"[follow] item search failed: {e}")
+            elif tip is not None and t >= tr.next_find:
                 tr.next_find = t + p.find_every
+                if p.find_async:
+                    if self.finder is None:
+                        self.finder = ThreadPoolExecutor(max_workers=1, thread_name_prefix="item-find")
+                    scene = (self.lab, self.bg_long.copy(), self.valid.copy())   # lab is new every frame
+                    look = tr.item.look
+
+                    def job(img=img_bgr, full=img_full, tip=tip, torso=torso, scene=scene, look=look):
+                        t0 = time.perf_counter()
+                        try:
+                            return v.find(img, tip, torso, look, scene[0],
+                                          lambda b: self.novel_frac(b, scene), full=full)
+                        finally:
+                            self._ms("yoloe (worker)", t0)
+                    tr.finding = (self.finder.submit(job), img_bgr)
+                    return None
+                t0 = time.perf_counter()
                 found = v.find(img_bgr, tip, torso, tr.item.look, self.lab, self.novel_frac, full=img_full)
-                if found is not None:
-                    box, tr.label = found
-                    tr.tracker = v.tracker(img_bgr, box)
-                    tr.box, tr.misses = box, 0
-                    tr.box_still, tr.hand_away_since = (t, *_center(box)), None
-                    if tr.tracker is None:      # no tracker: a box for this frame only
-                        tr.box = None
+                self._ms("yoloe", t0)
+            if found is not None:
+                box, tr.label = found
+                # the tracker starts on the frame YOLOE looked at; the next
+                # frames carry it to where the item is now
+                tr.tracker = v.tracker(at, box)
+                tr.box, tr.misses = box, 0
+                tr.box_still, tr.hand_away_since = (t, *_center(box)), None
+                if tr.tracker is None:      # no tracker: a box for this frame only
+                    tr.box = None
             return None
+        t0 = time.perf_counter()
         got = v.step(tr.tracker, img_bgr)
+        self._ms("vittrack", t0)
         if got is not None:
             box = got[0]
             c, prev = _center(box), _center(tr.box) if tr.box is not None else _center(box)
@@ -487,12 +528,18 @@ class Follower:
             tr.tracker, tr.box, tr.label, tr.next_find = None, None, None, t + p.find_every
             return None
         if settled and self.static_frac(box, covered) >= p.static_frac:
+            t0 = time.perf_counter()
             seg = v.segment(img_bgr, box, full=img_full)
+            self._ms("sam", t0)
             if seg is not None:
                 tr.box = seg[0]
                 return seg[1]
             return c
         return None
+
+    def _ms(self, name, t0):
+        """Add the ms since t0 to self.ms[name] (--debug-timing)."""
+        self.ms[name] = self.ms.get(name, 0.0) + (time.perf_counter() - t0) * 1000
 
     def _add(self, tr, t, x, y, torso):
         """A hand tip -> the path: the median of the last few (a wrist that

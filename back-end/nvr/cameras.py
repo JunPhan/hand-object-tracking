@@ -170,6 +170,7 @@ def encode_mp4(frames, start, end, fps, path):
         stream = container.add_stream("libx264", rate=fps)
         stream.width, stream.height, stream.pix_fmt = w2, h2, "yuv420p"
         stream.options = {"crf": "26", "preset": "veryfast"}
+        stream.codec_context.thread_count = 2   # the live cameras need the other cores
         idx, current = 0, first
         for k in range(n):
             tk = start + k / fps
@@ -280,6 +281,8 @@ class CameraWorker:
                 for k, v in (("engine", t_b - t_a), ("items", t_c - t_b), ("jpeg", time.perf_counter() - t_c),
                              ("frame age", now - t)):
                     timing[k].append(v * 1000)
+                for k, v in out.get("timing", {}).items():   # inside items (following)
+                    timing["  " + k].append(v)
                 if time.time() - timing_from >= 5.0 and timing["engine"]:
                     n, span = len(timing["engine"]), time.time() - timing_from
                     print(f"[timing] {self.session.sid} {frame.shape[1]}x{frame.shape[0]}: {n / span:.1f} fps; ms "

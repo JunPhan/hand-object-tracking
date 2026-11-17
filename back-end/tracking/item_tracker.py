@@ -15,6 +15,7 @@ A track id lost and found again moments later, dressed the same, is the same
 person: their items go with them.
 """
 
+import time
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -88,6 +89,7 @@ class ItemTracker:
         With neither, nothing is ever picked up: pose only."""
         self.actions = actions
         self.hands = hands
+        self.ms = {}                # ms per stage of update() since the last look (--debug-timing)
         self.hold = None
         if hands is not None:
             from tracking import hand_model
@@ -105,8 +107,16 @@ class ItemTracker:
         """people: [(tid, kp17 (17, 3), box (x1, y1, x2, y2))].
         img_full: the same frame at a higher resolution (img_bgr is then a
         downscaled copy; coordinates stay img_bgr's), for the item models.
-        -> events of this frame."""
+        -> events of this frame. self.ms: ms per stage (--debug-timing)."""
         out = []
+        ms, t0 = self.ms, time.perf_counter()
+
+        def lap(name):
+            nonlocal t0
+            t1 = time.perf_counter()
+            ms[name] = ms.get(name, 0.0) + (t1 - t0) * 1000
+            t0 = t1
+
         img_lab = pal.lab(img_bgr)
         bodies = {tid: skeleton.Body(kp) for tid, kp, _ in people}
         covered = skeleton.person_mask(img_bgr.shape, [
@@ -131,11 +141,13 @@ class ItemTracker:
             if bodies[tid].ok:
                 person.torso = float(bodies[tid].torso)
                 self._sample_self(person, kp, img_lab)
+        lap("people")
 
         # 2. the video model: a hand picked something up, or put it down
         if self.actions is not None:
             for ev in self.actions.update(t, img_bgr, people):
                 out += self._action_event(t, ev)
+        lap("videomae")
 
         # 3. the hand model: an object held in a hand, where it is, when it is let go
         if self.hands is not None:
@@ -148,6 +160,7 @@ class ItemTracker:
                      for tid, kp, box in people]
             for ev in self.hold.update(t, keyed, self.hands.take()):
                 out += self._hold_event(t, ev)
+        lap("hands23")
 
         # 4. items on the move: the hand that holds each, and where it is put down
         seen = {id(self.people[tid]): (kp, bodies[tid].torso if bodies[tid].ok else 40.0, self.people[tid])
@@ -168,6 +181,7 @@ class ItemTracker:
             else:
                 new.self_look.clear()
             out.append(self._event(t, "handover", tr.person, item=tr.item.id, was=int(old.tid)))
+        lap("follow")
 
         # 5. people who left
         for person in list(self.people.values()):
