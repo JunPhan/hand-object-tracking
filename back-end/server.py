@@ -190,9 +190,13 @@ class Hub:
 
     # ------------------------------------------------------------ cameras
     def start_all(self):
-        for camera in self.cameras.all():
-            if camera["enabled"]:
-                self._start(camera)
+        """Every enabled camera, up to --max-cameras (a cameras.json from an
+        older version may have more on: the rest stay off until one is turned off)."""
+        on = [c for c in self.cameras.all() if c["enabled"]]
+        for camera in on[:self.cameras.max_running]:
+            self._start(camera)
+        for camera in on[self.cameras.max_running:]:
+            print(f"[camera] {camera['name']} not started: over --max-cameras {self.cameras.max_running}")
 
     def _start(self, camera):
         print(f"[camera] start {camera['name']} ({describe(camera['url'])})")
@@ -508,6 +512,9 @@ async def main():
                    help="longest an item clip may run before it is cut and a new one starts")
     p.add_argument("--data-dir", default=os.path.join(HERE, "data"),
                    help="cameras.json, clips.json and the clip videos")
+    p.add_argument("--max-cameras", type=int, default=2,
+                   help="cameras that may run at once; they share the GPU, and the hand model "
+                        "(~150 ms a look, ~4 a second per camera) runs out of it first")
     p.add_argument("--keep-days", type=int, default=30,
                    help="delete clips older than this (confirmed ones stay); 0 = keep all")
     a = p.parse_args()
@@ -528,7 +535,7 @@ async def main():
         following.preload_actions()
         following.preload_hands()
     os.makedirs(a.data_dir, exist_ok=True)
-    hub = Hub(CameraStore(a.data_dir), ClipStore(a.data_dir))
+    hub = Hub(CameraStore(a.data_dir, a.max_cameras), ClipStore(a.data_dir))
 
     print(f"pose: {a.yolo_weights}  device={a.device}  camera_fps={a.camera_fps}")
     if a.follow:

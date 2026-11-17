@@ -6,7 +6,7 @@ import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { tableClass, tdClass, thClass } from '../../components/ui/table';
-import { describeSource, unwatchableReason } from '../../domain/cameras';
+import { describeSource, turnOnReason, unwatchableReason } from '../../domain/cameras';
 import type { Camera } from '../../domain/types';
 import { useCan } from '../auth/authContext';
 import { useClipLibrary } from '../clips/clipLibraryContext';
@@ -154,7 +154,11 @@ export function CamerasPage() {
                     )}
                     {canManage && (
                       <>
-                        <Button variant="ghost" onClick={() => toggle(camera)}>
+                        <Button
+                          variant="ghost"
+                          onClick={() => toggle(camera)}
+                          disabledReason={camera.enabled ? null : turnOnReason(registry.cameras, camera)}
+                        >
                           {camera.enabled ? 'Turn off' : 'Turn on'}
                         </Button>
                         <Button variant="ghost" onClick={() => setEditing(camera)}>

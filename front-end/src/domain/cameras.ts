@@ -2,6 +2,17 @@
 import type { Camera } from './types';
 
 export const STREAM_URL_PATTERN = /^(rtsps?|https?):\/\/\S+$/i;
+
+// Cameras the server runs at once: they share one GPU. Mirrors the server's
+// --max-cameras (default 2); the server refuses a third either way.
+export const MAX_RUNNING_CAMERAS = 2;
+
+// Why another camera cannot be turned on now, or null when it can.
+export function turnOnReason(cameras: Camera[], camera: Camera | null): string | null {
+  const running = cameras.filter((c) => c.enabled && c.id !== camera?.id).length;
+  if (running < MAX_RUNNING_CAMERAS) return null;
+  return `At most ${MAX_RUNNING_CAMERAS} cameras run at once (they share one GPU). Turn another one off first.`;
+}
 export const USB_URL_PATTERN = /^usb:(\d)$/;
 export const USB_INDEXES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 

@@ -10,7 +10,7 @@ Mô hình kiểu NVR:
 - **Server tự giám sát các camera 24/7:** đọc RTSP (hoặc webcam USB cắm vào máy server để demo), chạy các model và ghi clip ra ổ đĩa.
 - **Trình duyệt chỉ để xem:** lưới camera, đường đi của đồ vật, clip; quản lý camera, cảm biến và tài khoản. Đóng tab không làm dừng gì. **Không** có inference nào ở trình duyệt.
 
-Mục tiêu triển khai: 4 camera RTSP cùng lúc; webcam USB chỉ để demo.
+Mục tiêu triển khai: 2 camera RTSP cùng lúc (cùng chia một GPU; Hands23 hết GPU trước); webcam USB chỉ để demo.
 
 Server: `E:\KLTN\back-end\server.py` (WebSocket, mặc định `ws://127.0.0.1:8765`), cùng các module `engine.py` (pose trên GPU), `following.py` (theo đồ vật, nạp `back-end/tracking/`), `cameras.py` (camera + clip), `sensors.py` (cảm biến IoT), `store.py` (file dữ liệu), `skeleton.py` (hình học thân người). Trọng số pose và các model nhìn món hàng nằm trong `E:\KLTN\back-end\model` (`yolov8n-pose.pt`, YOLOE / SAM 2 / VitTrack tự tải khi thiếu hoặc tải trước bằng `python tracking/item_models.py --fetch`); VideoMAE tự tải từ HuggingFace lần đầu; Hands23 cần detectron2 build vào venv và weights trong `back-end/third_party/` (không commit, xem `back-end/tracking/README.md`). Chạy bằng Python 3.12 với các gói trong `requirements.txt` (torch CUDA, ultralytics, transformers, PyAV, websockets); venv sẵn có `E:\Shopformer\Shopformer\.venv` cũng dùng được:
 
@@ -22,7 +22,7 @@ Tham số server (đầy đủ trong docstring đầu file và `--help`):
 - Người: `--conf` 0.4 (ngưỡng phát hiện người).
 - Theo đồ vật (mặc định bật): `--no-follow` để tắt (chỉ còn pose); `--no-item-models` để chỉ dùng bàn tay (không YOLOE / SAM 2 / VitTrack); `--item-keep` 120 (giây món đã xong còn hiện chấm; đường đi chỉ hiện thêm 15 s); `--item-label` `Item moved` (nhãn clip); `--tracking-dir` (mặc định `back-end/tracking`).
 - Gỡ lỗi: `--debug-timing` (mỗi 5 s in fps và ms từng bước của mỗi camera).
-- Của hệ thống: `--camera-fps` 15 (fps phân tích mỗi camera; Tapo C200 chỉ gửi 15), `--clip-seconds` 10 (clip cảm biến), `--clip-max-seconds` 180, `--keep-days` 30 (tự xoá clip cũ, trừ clip đã đánh giá Correct), `--data-dir` (mặc định `E:\KLTN\back-end\data`), `--batch-wait-ms` 4, `--model-dir`, `--device`, `--host`, `--port`.
+- Của hệ thống: `--camera-fps` 15 (fps phân tích mỗi camera; Tapo C200 chỉ gửi 15), `--clip-seconds` 10 (clip cảm biến), `--clip-max-seconds` 180, `--max-cameras` 2 (số camera được bật cùng lúc; server từ chối bật thêm, `cameras.json` cũ có nhiều camera bật hơn thì chỉ chạy 2 cái đầu), `--keep-days` 30 (tự xoá clip cũ, trừ clip đã đánh giá Correct), `--data-dir` (mặc định `E:\KLTN\back-end\data`), `--batch-wait-ms` 4, `--model-dir`, `--device`, `--host`, `--port`.
 
 Dữ liệu server nằm ở `data/cameras.json` (có mật khẩu RTSP dạng rõ, phải bảo vệ thư mục này), `data/clips.json`, `data/clips/<camera>/<ngày>/*.mp4`, `data/sensors.json`, `data/sensor_events.jsonl` và `data/recordings/` (video ghi bằng `record_camera.py`).
 
@@ -161,7 +161,7 @@ Quy tắc từ spec:
 ## Tính năng hiện có
 
 - **Trang Monitor**
-  - Lưới camera: 2×2 khi có tối đa 4 camera, nhiều hơn thì 3 cột và cuộn.
+  - Lưới camera: 2×2 khi có tối đa 4 ô (thường 2 camera chạy), nhiều hơn thì 3 cột và cuộn.
   - Mỗi ô: hình, skeleton + hộp từng người (`#id`).
   - Vật thể đang được theo (`ItemTrails`): vòng đỏ có dấu X ở chỗ lấy (kèm nhãn `item N taken` khi đang cầm), đường đi amber khi đang cầm kèm khung `item N · #id` quanh món hàng (đúng cỡ khi model thấy nó), trắng nét đứt khi đã kết thúc; chấm xanh (`placed`) + nhãn `put down here` ở chỗ đặt, ô vuông + nhãn `carried out` khi món bị mang ra khỏi hình. Sau 15 s server bỏ đường đi của món đã kết thúc, chỉ còn chấm kèm số món (nhãn đầy đủ khi rê chuột). Clip vẽ giống hệt (`follow.draw`).
   - Thanh **View** dưới `StatusBar` (`OverlayToolbar`, `overlayPrefs.ts`): chọn lớp vẽ đè lên hình cho mọi ô. `People` Skeleton / Box / Off; `Item paths` All / Moving (chỉ món đang được cầm) / Off. Mặc định Box · All. Lưu theo trình duyệt (`localStorage` `anomaly.overlay`), không ảnh hưởng server hay clip.
@@ -179,6 +179,7 @@ Quy tắc từ spec:
 - **Trang Cameras**
   - Danh sách camera, cột Source (`IP · host` hoặc `USB N on the server`), số clip (link sang Clips).
   - Trạng thái sống: Live + fps + clip / Connecting / Error + lý do / Off.
+  - Tối đa `MAX_RUNNING_CAMERAS` (2, `domain/cameras.ts`, khớp `--max-cameras`) camera bật cùng lúc: nút `Turn on` bị khoá kèm lý do (`turnOnReason`), camera mới thêm khi đã đủ 2 thì mặc định lưu ở trạng thái Off.
   - Admin: thêm / sửa / bật tắt / xoá. Nguồn RTSP (địa chỉ, `***` giữ mật khẩu) hoặc USB trên server (chọn theo tên thiết bị server liệt kê).
   - Camera đăng ký ở bản cũ (còn trong localStorage `anomaly.cameras` của trình duyệt) hiện banner `Import cameras` (`api/mock/legacyCameras.ts`, `features/cameras/ImportLegacyDialog.tsx`).
   - `Test connection`: server mở đúng nguồn đó trên một kết nối riêng, hiện hình và số người đang thấy.

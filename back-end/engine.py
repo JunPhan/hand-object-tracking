@@ -8,7 +8,8 @@ own ByteTrack (track ids never mix between cameras). What the people do with
 their hands is following's business (tracking/: VideoMAE, Hands23, the item
 models), run per camera after this.
 
-Batching is what makes four cameras fit on a laptop GPU (RTX 4050, measured):
+Batching keeps pose cheap on a laptop GPU (RTX 4050, measured with four frames;
+the server runs two cameras, see --max-cameras, because Hands23 runs out first):
     YOLO, 4 frames:        53 ms one by one  ->  19 ms batched
 """
 

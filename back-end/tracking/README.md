@@ -125,6 +125,6 @@ Kết quả nằm trong `out/`:
 
 - Ngưỡng của VideoMAE và các tham số của Hands23 mới chỉnh trên một video lab 3 phút; cần thêm video có mốc ghi tay để chốt.
 - Camera đặt sau lưng: thân người hay che tay, Hands23 mất vật; khi đó VideoMAE bắt lấy/đặt và đường đi đứng yên trong lúc bị che.
-- Hands23 ~150 ms mỗi lần nhìn, ~4 lần/giây mỗi camera: với 4 camera, GPU có thể không đủ (đo bằng `--debug-timing`).
+- Hands23 ~150 ms mỗi lần nhìn, ~4 lần/giây mỗi camera: vì vậy server chỉ chạy tối đa 2 camera cùng lúc (`--max-cameras 2`); muốn tăng thì đo lại bằng `--debug-timing`.
 - Nối id dựa trên vị trí và màu áo. Hai người mặc giống nhau đứng sát nhau vẫn có thể bị trộn.
 - Món đã đặt xuống mà được nhặt lên lại sẽ thành một món mới (số mới), không nối với hành trình trước.

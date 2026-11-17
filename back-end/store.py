@@ -57,10 +57,13 @@ class CameraStore:
     """Registered cameras: {id, name, location, source (rtsp|usb), url,
     enabled, note, createdAt}."""
 
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, max_running=2):
         self.path = os.path.join(data_dir, "cameras.json")
         self.lock = threading.Lock()
         self.cameras = _read_json(self.path, [])
+        # cameras turned on at once: they share one GPU (the hand model, ~150 ms
+        # a look, is what runs out first; see tracking/README.md)
+        self.max_running = max_running
 
     def all(self):
         with self.lock:
@@ -96,13 +99,18 @@ class CameraStore:
                     raise ValueError(f'USB camera {url[4:]} is already used by "{clash["name"]}".')
             else:
                 raise ValueError("Pick a source: RTSP or USB.")
+            enabled = bool(incoming.get("enabled", True))
+            running = [c for c in self.cameras if c["enabled"] and c is not old]
+            if enabled and len(running) >= self.max_running:
+                raise ValueError(f"At most {self.max_running} cameras run at once (they share one GPU). "
+                                 f"Turn {'one' if len(running) == 1 else 'another'} off first, or save this one off.")
             camera = {
                 "id": old["id"] if old else uuid.uuid4().hex[:12],
                 "name": name,
                 "location": str(incoming.get("location") or "").strip(),
                 "source": source,
                 "url": url,
-                "enabled": bool(incoming.get("enabled", True)),
+                "enabled": enabled,
                 "note": str(incoming.get("note") or "").strip(),
                 "createdAt": old["createdAt"] if old else int(time.time() * 1000),
             }

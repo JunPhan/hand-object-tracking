@@ -4,7 +4,7 @@ import type { CameraHealth } from '../../api/types';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Checkbox, Field, FormError, Input, Select } from '../../components/ui/Field';
-import { STREAM_URL_PATTERN, USB_INDEXES, usbIndex } from '../../domain/cameras';
+import { STREAM_URL_PATTERN, USB_INDEXES, turnOnReason, usbIndex } from '../../domain/cameras';
 import type { Camera, CameraSource, NewCamera } from '../../domain/types';
 import { useStreamProbe } from './useStreamProbe';
 import { useUsbDevices } from './useUsbDevices';
@@ -32,7 +32,9 @@ export function CameraFormDialog({ camera, cameras, health, onSave, onClose }: C
   // The server sends a saved password as ***; leaving *** keeps it.
   const [streamUrl, setStreamUrl] = useState(camera?.source === 'rtsp' ? camera.url : '');
   const [usb, setUsb] = useState(String(camera?.source === 'usb' ? (usbIndex(camera) ?? 0) : 0));
-  const [enabled, setEnabled] = useState(camera?.enabled ?? true);
+  // a new camera starts on, unless the server already runs as many as it may
+  const onReason = turnOnReason(cameras, camera);
+  const [enabled, setEnabled] = useState(camera?.enabled ?? onReason === null);
   const [note, setNote] = useState(camera?.note ?? '');
   const [error, setError] = useState<string | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
@@ -216,6 +218,11 @@ export function CameraFormDialog({ camera, cameras, health, onSave, onClose }: C
           checked={enabled}
           onChange={(e) => setEnabled(e.target.checked)}
         />
+        {onReason && !camera?.enabled && (
+          <div className="-mt-2 text-[11px] text-dim">
+            {enabled ? `${onReason} Saving it on will be refused.` : `${onReason} It is saved off for now.`}
+          </div>
+        )}
 
         <FormError message={error} />
         <div className="flex justify-end gap-2">
