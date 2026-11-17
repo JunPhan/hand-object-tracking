@@ -5,10 +5,10 @@ Same loop as the server for one camera (YOLOv8-pose + ByteTrack at --fps)
 with the item following on top, the models run inline so a video gives the
 same result every run.
 
-    python run_video.py VIDEO
-    python run_video.py VIDEO --out out --start 10 --end 60
+    python tools/run_video.py VIDEO                     (from back-end/)
+    python tools/run_video.py VIDEO --start 10 --end 60
 
-Writes out/<video>.items.mp4 (annotated) and out/<video>.events.jsonl, and
+Writes tools/out/<video>.items.mp4 (annotated) and out/<video>.events.jsonl, and
 prints the events and a summary per person.
 """
 
@@ -24,11 +24,9 @@ import torch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACK_END = os.path.abspath(os.path.join(HERE, ".."))   # back-end/: the server, model/, data/
-sys.path.append(BACK_END)
-import engine  # noqa: E402
-
-import item_tracker  # noqa: E402
-import follow  # noqa: E402
+sys.path.insert(0, BACK_END)
+from pose import engine  # noqa: E402
+from tracking import follow, item_tracker  # noqa: E402
 
 STATUS_COLOR = {"taken": (0, 200, 255), "placed": (230, 230, 230), "gone": (200, 200, 200)}
 
@@ -96,13 +94,13 @@ class Runner:
         self.bt = self.models.new_tracker()
         vision = None
         if getattr(a, "item_models", True):      # YOLOE + SAM 2 + VitTrack see the item itself
-            import item_models
+            from tracking import item_models
             vision = item_models.shared(device=engine.cfg.device)
-        import action_model                      # VideoMAE-SSv2 says when a hand picks / puts down
+        from tracking import action_model                      # VideoMAE-SSv2 says when a hand picks / puts down
         actions = action_model.ActionWatch(action_model.shared(engine.cfg.device))
         hands = None
         if actions is not None:                  # Hands23 (hand_model), inline: the same result every run
-            import hand_model
+            from tracking import hand_model
             model = hand_model.shared(engine.cfg.device)
             if model.ready():
                 hands = hand_model.HandsFeed(model, sync=True)

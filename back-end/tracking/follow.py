@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-import palette as pal
+from tracking import palette as pal
 
 HANDS = (("left", 7, 9), ("right", 8, 10))   # side, elbow, wrist
 WRIST_CONF = 0.3

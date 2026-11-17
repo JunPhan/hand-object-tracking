@@ -1,6 +1,6 @@
 # Project-specific ignores
 # front-end/.gitignore
-# back-end/.gitignore, back-end/shopcart/.gitignore
+# back-end/.gitignore, back-end/tracking/.gitignore, back-end/tools/.gitignore
 
 # Personal Claude Code settings
 .claude/

@@ -12,7 +12,7 @@ Mô hình kiểu NVR:
 
 Mục tiêu triển khai: 2 camera RTSP cùng lúc (cùng chia một GPU; Hands23 hết GPU trước); webcam USB chỉ để demo.
 
-Server: `E:\KLTN\back-end\server.py` (WebSocket, mặc định `ws://127.0.0.1:8765`), cùng các module `engine.py` (pose trên GPU), `following.py` (theo đồ vật, nạp `back-end/tracking/`), `cameras.py` (camera + clip), `sensors.py` (cảm biến IoT), `store.py` (file dữ liệu), `skeleton.py` (hình học thân người). Trọng số pose và các model nhìn món hàng nằm trong `E:\KLTN\back-end\model` (`yolov8n-pose.pt`, YOLOE / SAM 2 / VitTrack tự tải khi thiếu hoặc tải trước bằng `python tracking/item_models.py --fetch`); VideoMAE tự tải từ HuggingFace lần đầu; Hands23 cần detectron2 build vào venv và weights trong `back-end/third_party/` (không commit, xem `back-end/tracking/README.md`). Chạy bằng Python 3.12 với các gói trong `requirements.txt` (torch CUDA, ultralytics, transformers, PyAV, websockets); venv sẵn có `E:\Shopformer\Shopformer\.venv` cũng dùng được:
+Server: `E:\KLTN\back-end\server.py` (WebSocket, mặc định `ws://127.0.0.1:8765`), cùng các package `nvr/` (`cameras.py` camera + clip, `store.py` file dữ liệu, `sensors.py` cảm biến IoT), `pose/` (`engine.py` pose trên GPU, `skeleton.py` hình học thân người), `tracking/` (theo đồ vật; `following.py` nối vào server) và `tools/` (`record_camera.py`, `run_video.py`, `selftest.py`, chạy từ `back-end/`). Trọng số pose và các model nhìn món hàng nằm trong `E:\KLTN\back-end\model` (`yolov8n-pose.pt`, YOLOE / SAM 2 / VitTrack tự tải khi thiếu hoặc tải trước bằng `python -m tracking.item_models --fetch`); VideoMAE tự tải từ HuggingFace lần đầu; Hands23 cần detectron2 build vào venv và weights trong `back-end/third_party/` (không commit, xem `back-end/tracking/README.md`). Chạy bằng Python 3.12 với các gói trong `requirements.txt` (torch CUDA, ultralytics, transformers, PyAV, websockets); venv sẵn có `E:\Shopformer\Shopformer\.venv` cũng dùng được:
 
 ```powershell
 E:\Shopformer\Shopformer\.venv\Scripts\python.exe E:\KLTN\back-end\server.py
@@ -20,11 +20,11 @@ E:\Shopformer\Shopformer\.venv\Scripts\python.exe E:\KLTN\back-end\server.py
 
 Tham số server (đầy đủ trong docstring đầu file và `--help`):
 - Người: `--conf` 0.4 (ngưỡng phát hiện người).
-- Theo đồ vật (mặc định bật): `--no-follow` để tắt (chỉ còn pose); `--no-item-models` để chỉ dùng bàn tay (không YOLOE / SAM 2 / VitTrack); `--item-keep` 120 (giây món đã xong còn hiện chấm; đường đi chỉ hiện thêm 15 s); `--item-label` `Item moved` (nhãn clip); `--tracking-dir` (mặc định `back-end/tracking`).
+- Theo đồ vật (mặc định bật): `--no-follow` để tắt (chỉ còn pose); `--no-item-models` để chỉ dùng bàn tay (không YOLOE / SAM 2 / VitTrack); `--item-keep` 120 (giây món đã xong còn hiện chấm; đường đi chỉ hiện thêm 15 s); `--item-label` `Item moved` (nhãn clip).
 - Gỡ lỗi: `--debug-timing` (mỗi 5 s in fps và ms từng bước của mỗi camera).
 - Của hệ thống: `--camera-fps` 15 (fps phân tích mỗi camera; Tapo C200 chỉ gửi 15), `--clip-seconds` 10 (clip cảm biến), `--clip-max-seconds` 180, `--max-cameras` 2 (số camera được bật cùng lúc; server từ chối bật thêm, `cameras.json` cũ có nhiều camera bật hơn thì chỉ chạy 2 cái đầu), `--keep-days` 30 (tự xoá clip cũ, trừ clip đã đánh giá Correct), `--data-dir` (mặc định `E:\KLTN\back-end\data`), `--batch-wait-ms` 4, `--model-dir`, `--device`, `--host`, `--port`.
 
-Dữ liệu server nằm ở `data/cameras.json` (có mật khẩu RTSP dạng rõ, phải bảo vệ thư mục này), `data/clips.json`, `data/clips/<camera>/<ngày>/*.mp4`, `data/sensors.json`, `data/sensor_events.jsonl` và `data/recordings/` (video ghi bằng `record_camera.py`).
+Dữ liệu server nằm ở `data/cameras.json` (có mật khẩu RTSP dạng rõ, phải bảo vệ thư mục này), `data/clips.json`, `data/clips/<camera>/<ngày>/*.mp4`, `data/sensors.json`, `data/sensor_events.jsonl` và `data/recordings/` (video ghi bằng `tools/record_camera.py`).
 
 **Server chưa có đăng nhập:** chỉ nghe `127.0.0.1`, không mở ra LAN khi chưa có đăng nhập ở server. `.gitignore` của back-end bỏ qua `data/`, `.venv/`, `third_party/` và các trọng số tự tải.
 
@@ -42,7 +42,7 @@ pnpm lint       # eslint .
 pnpm preview
 ```
 
-Chưa có test framework cho front-end. Verify bằng cách chạy server + `pnpm dev`. Không có chế độ mock cho phần phát hiện: cần server (GPU) đang chạy. Back-end có `python tracking/selftest.py` (không cần GPU) và `python tracking/run_video.py VIDEO --actions --anywhere` (chạy offline trên một video).
+Chưa có test framework cho front-end. Verify bằng cách chạy server + `pnpm dev`. Không có chế độ mock cho phần phát hiện: cần server (GPU) đang chạy. Back-end có `python tools/selftest.py` (không cần GPU) và `python tools/run_video.py VIDEO` (chạy offline trên một video), chạy từ `back-end/`.
 
 Test không cần camera thật: MediaMTX (`rtsp://…:8554`) cộng mỗi camera một lệnh `ffmpeg -re -stream_loop -1 -i video.mp4 -c:v libx264 -g 30 -f rtsp rtsp://127.0.0.1:8554/shopN`. Nên có `-g` ngắn: `-c:v copy` với GOP dài làm server chờ keyframe tới ~10 s.
 
@@ -102,7 +102,7 @@ Quy tắc bắt buộc:
    - **Clip cảm biến:** cảm biến gắn camera kích hoạt thì cắt clip dài `--clip-seconds`, từ 3 s trước (`trigger: "sensor"`, `sensorName`). Nếu camera đang ghi clip hành trình, clip đó được ghi thêm tên cảm biến.
    - Clip sau không chồng hình lên clip trước. Mã hoá MP4 H.264 bằng PyAV, 15 fps cố định, rồi server gửi `clip_saved`. Tắt / xoá camera hoặc tắt server giữa chừng: đoạn đã ghi vẫn được lưu.
 
-### Cảm biến IoT (`sensors.py`)
+### Cảm biến IoT (`nvr/sensors.py`)
 
 - **5 loại:** `door`, `motion` (PIR), `eas_gate` (cổng từ), `shelf_weight` (cân kệ), `temperature`. Nhãn và đơn vị nằm ở `domain/sensors.ts`, khớp `TYPES` trong server.
 - **Hợp đồng reading, dùng chung mọi nguồn:** topic `anomaly/sensors/<id>`, payload `{"value": number | bool, "unit"?, "battery"?: 0-100, "ts"?: ms}`. `parse_reading` quyết định `triggered` theo loại:

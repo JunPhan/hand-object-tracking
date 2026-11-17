@@ -36,7 +36,7 @@ Weights live in back-end/model/ (ultralytics downloads its two there by name;
 the tracker is fetched from the OpenCV zoo and checked against its SHA-256).
 For a demo without internet, fetch them ahead of time:
 
-    python tracking/item_models.py --fetch
+    python -m tracking.item_models --fetch      (from back-end/)
 """
 
 import hashlib
@@ -48,7 +48,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-import palette as pal
+from tracking import palette as pal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.abspath(os.path.join(HERE, "..", "model"))

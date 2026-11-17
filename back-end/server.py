@@ -106,12 +106,12 @@ os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
 import torch  # noqa: E402
 import websockets  # noqa: E402
 
-import following  # noqa: E402
-import engine  # noqa: E402
-from cameras import CameraWorker, StreamSource, describe, display_jpeg, list_usb_cameras  # noqa: E402
-from sensors import SensorHub, SensorStore  # noqa: E402
-from store import (STREAM_SCHEMES, USB_PATTERN, CameraStore, ClipStore,  # noqa: E402
-                      public_camera, unredact)
+from nvr.cameras import CameraWorker, StreamSource, describe, display_jpeg, list_usb_cameras  # noqa: E402
+from nvr.sensors import SensorHub, SensorStore  # noqa: E402
+from nvr.store import (STREAM_SCHEMES, USB_PATTERN, CameraStore, ClipStore,  # noqa: E402
+                       public_camera, unredact)
+from pose import engine  # noqa: E402
+from tracking import following  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(HERE, "model")          # pose + item model weights
@@ -499,8 +499,6 @@ async def main():
     p.add_argument("--debug-timing", action="store_true",
                    help="every 5 s per camera: fps and the median / max ms of each step "
                         "(engine = pose + tracking, items = item following, jpeg)")
-    p.add_argument("--tracking-dir", default=os.path.join(HERE, "tracking"),
-                   help="the tracking folder (item_tracker.py and its modules)")
     # Dashboard and cameras.
     p.add_argument("--camera-fps", type=float, default=15,
                    help="frames per second each camera is analysed at (the GPU is shared)")
@@ -525,7 +523,7 @@ async def main():
 
     if a.follow:
         try:
-            a.tracking_dir = following.load(a.tracking_dir)
+            following.load()
         except ImportError as e:
             raise SystemExit(str(e))
     engine.load(a)
@@ -539,7 +537,7 @@ async def main():
 
     print(f"pose: {a.yolo_weights}  device={a.device}  camera_fps={a.camera_fps}")
     if a.follow:
-        print(f"items: followed anywhere in the picture ({a.tracking_dir}), kept {a.item_keep:.0f}s; "
+        print(f"items: followed anywhere in the picture, kept {a.item_keep:.0f}s; "
               "picks / put-downs: VideoMAE-SSv2 + Hands23; item boxes: "
               + ("YOLOE-11s-pf + SAM 2.1-t + VitTrack" if a.item_models else "off, by the hand only"))
     else:

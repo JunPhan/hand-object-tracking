@@ -1,6 +1,6 @@
 # tracking: theo món đồ từ lúc lấy đến lúc đặt
 
-Phần theo đồ vật của server, nằm trong `back-end/`. Server nạp `item_tracker.py` từ thư mục này qua `back-end/following.py` cho mọi camera, trừ khi chạy `--no-follow`. Các script offline ở đây (`run_video.py`, `selftest.py`) chỉ **đọc** thư mục cha `back-end/` (`engine`, `skeleton`, trọng số trong `back-end/model/`), không ghi gì vào đó, trừ khi tải trọng số còn thiếu vào `back-end/model/`.
+Phần theo đồ vật của server: package `tracking` trong `back-end/`. Server chạy nó qua `tracking/following.py` cho mọi camera, trừ khi chạy `--no-follow`. Nó dùng `pose/` (`engine`, `skeleton`) và trọng số trong `back-end/model/`. Các script chạy offline nằm ở `back-end/tools/` (`run_video.py`, `selftest.py`).
 
 | File | Việc |
 |---|---|
@@ -10,8 +10,9 @@ Phần theo đồ vật của server, nằm trong `back-end/`. Server nạp `ite
 | `follow.py` | Đường đi của từng món, chỗ đặt xuống, vẽ lên hình (`draw`) |
 | `item_models.py` | YOLOE, SAM 2.1, VitTrack: khung của chính món hàng |
 | `palette.py` | Màu (Lab) của quần áo và món hàng |
-| `run_video.py` | Chạy offline trên một file video |
-| `selftest.py` | 10 tình huống tổng hợp, không cần GPU |
+| `following.py` | Nối vào server: mỗi camera một `ItemTracker`, kết quả vào `items` của frame |
+| `../tools/run_video.py` | Chạy offline trên một file video |
+| `../tools/selftest.py` | 10 tình huống tổng hợp, không cần GPU |
 
 ## Lúc nào lấy, lúc nào đặt: model hành động (`action_model.py`, mặc định trên server)
 
@@ -92,7 +93,7 @@ Khi Hands23 chưa cho khung vật (tay bị che, model chưa chắc):
 
 Server gửi thêm `box` (khung món hàng) và `label` (tên YOLOE đoán, thường sai nên giao diện không hiện) trong `items`.
 
-**Trọng số** nằm ở `back-end/model/` (không commit, trừ `yolov8n-pose.pt`): `yoloe-11s-seg-pf.pt`, `sam2.1_t.pt` (ultralytics tự tải theo tên), `vittrack.onnx` (tự tải từ OpenCV Zoo nếu thiếu, kiểm SHA-256). Máy demo không có mạng: chạy trước `python tracking/item_models.py --fetch`. Server đổi thư mục bằng `--model-dir`. Tắt các model này: server và `run_video.py` `--no-item-models`.
+**Trọng số** nằm ở `back-end/model/` (không commit, trừ `yolov8n-pose.pt`): `yoloe-11s-seg-pf.pt`, `sam2.1_t.pt` (ultralytics tự tải theo tên), `vittrack.onnx` (tự tải từ OpenCV Zoo nếu thiếu, kiểm SHA-256). Máy demo không có mạng: chạy trước `python -m tracking.item_models --fetch` (trong `back-end/`). Server đổi thư mục bằng `--model-dir`. Tắt các model này: server và `run_video.py` `--no-item-models`.
 
 ## Các luật của `item_tracker.py`
 
@@ -106,16 +107,16 @@ Server gửi thêm `box` (khung món hàng) và `label` (tên YOLOE đoán, thư
 ## Chạy
 
 ```powershell
-cd E:\KLTN\back-end\tracking
+cd E:\KLTN\back-end
 $py = "E:\KLTN\back-end\.venv\Scripts\python.exe"
-& $py selftest.py                                      # 10 tình huống tổng hợp, không cần GPU
-& $py run_video.py VIDEO                               # như server chạy mặc định
-& $py run_video.py VIDEO --start 10 --end 60 --quiet   # chỉ in bảng tổng kết
+& $py tools\selftest.py                                      # 10 tình huống tổng hợp, không cần GPU
+& $py tools\run_video.py VIDEO                               # như server chạy mặc định
+& $py tools\run_video.py VIDEO --start 10 --end 60 --quiet   # chỉ in bảng tổng kết
 ```
 
 **Camera rung hoặc cầm tay:** thêm `--stabilize`. Mỗi frame được căn về frame đầu tiên bằng điểm đặc trưng ORB và homography. Viền đen sinh ra khi warp được coi là chỗ camera không nhìn thấy.
 
-Kết quả nằm trong `out/`:
+Kết quả nằm trong `tools/out/`:
 
 - `<video>.items.mp4`: video có vẽ khung người (vàng khi đang cầm món), nhãn `#id [món:trạng thái]`, vòng tròn ở chỗ lấy và đường đi của từng món như trên giao diện.
 - `<video>.events.jsonl`: các sự kiện `pick`, `pick?`, `placed`, `carried_out`, `put_nothing`, `rejoin`, `handover`, `left`, `end`.

@@ -30,9 +30,9 @@ import av
 import cv2
 import numpy as np
 
-import following
-import engine
-from store import USB_PATTERN, public_clip, redact
+from nvr.store import USB_PATTERN, public_clip, redact
+from pose import engine
+from tracking import following
 
 DISPLAY_MAX_WIDTH = 960          # frames sent for display and kept for clips; the models use the original
 DISPLAY_JPEG_QUALITY = 80

@@ -33,7 +33,7 @@ Chi tiết và số đo: `back-end/tracking/README.md`.
 
 | Thư mục | Nội dung |
 |---|---|
-| `back-end/` | Server (Python, WebSocket, GPU): `server.py`, `engine.py` (pose), `following.py`, `cameras.py`, `store.py`, `sensors.py`, `skeleton.py`; `tracking/` là phần theo đồ vật; `model/` chứa `yolov8n-pose.pt` (các trọng số khác tự tải, không commit). |
+| `back-end/` | Server (Python, WebSocket, GPU). `server.py` là file chạy; `nvr/` hệ thống camera (`cameras.py` đọc camera và cắt clip, `store.py` lưu `data/`, `sensors.py` cảm biến IoT); `pose/` người và khung xương (`engine.py` YOLOv8-pose trên GPU, `skeleton.py`); `tracking/` theo đồ vật (`item_tracker.py`, các model, `following.py` nối vào server); `tools/` công cụ chạy tay (`record_camera.py`, `run_video.py`, `selftest.py`); `model/` chứa `yolov8n-pose.pt` (các trọng số khác tự tải, không commit). |
 | `front-end/` | Giao diện web (React 19, TypeScript, Vite, Tailwind CSS). |
 
 Tài liệu chi tiết: `front-end/CLAUDE.md` (kiến trúc, giao thức) và `front-end/plan/plan.md` (thiết kế, số đo; các phần về Shopformer và cảnh báo là lịch sử).

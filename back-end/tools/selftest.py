@@ -1,7 +1,7 @@
 """
 selftest.py — synthetic scenes through the whole item tracker, no GPU, no video.
 
-    python selftest.py
+    python tools/selftest.py      (from back-end/)
 
 A drawn room with a red item, a stick person whose keypoints we set, 15 fps.
 The action model (VideoMAE) and the hand model (Hands23) are stand-ins that
@@ -20,9 +20,13 @@ report what the scene script says:
   the hand model sees an object held with a flicker -> one item, its way the object's places
 """
 
+import os
+import sys
+
 import numpy as np
 
-import item_tracker
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")))
+from tracking import item_tracker  # noqa: E402
 
 FPS = 15
 W, H = 400, 300
@@ -152,9 +156,7 @@ def check(ok, good, line):
 
 
 def main():
-    import action_model
-    import follow
-    import hand_model
+    from tracking import action_model, follow, hand_model
 
     ok = True
     stand, reach = person(), person(**REACH)

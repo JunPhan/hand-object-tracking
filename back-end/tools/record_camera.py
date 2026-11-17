@@ -2,8 +2,8 @@
 record_camera.py — save a camera's raw picture (no drawings) to a video file,
 to replay later through the item follower offline:
 
-    python record_camera.py "Camera 3" --seconds 180
-    python tracking/run_video.py data/recordings/<file>.mp4
+    python tools/record_camera.py "Camera 3" --seconds 180
+    python tools/run_video.py data/recordings/<file>.mp4
 
 The camera is looked up by name or id in data/cameras.json (its RTSP URL or
 usb:N). An RTSP camera can be recorded while the server watches it; a USB
@@ -24,9 +24,9 @@ from fractions import Fraction
 import av
 import cv2
 
-from store import USB_PATTERN
-
-HERE = os.path.dirname(os.path.abspath(__file__))
+BACK_END = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, BACK_END)   # back-end/: the nvr package, data/
+from nvr.store import USB_PATTERN  # noqa: E402
 
 
 def find_camera(data_dir, which):
@@ -58,7 +58,7 @@ def main():
                     help="RTSP .../streamN to read instead of the camera's own URL: a Tapo camera "
                          "serves its main stream (1) to few viewers at once; the sub stream (2) is "
                          "smaller but free while the server reads stream1")
-    ap.add_argument("--data-dir", default=os.path.join(HERE, "data"))
+    ap.add_argument("--data-dir", default=os.path.join(BACK_END, "data"))
     ap.add_argument("--out", help="output file (default: <data-dir>/recordings/<id>_<time>.mp4)")
     a = ap.parse_args()
 

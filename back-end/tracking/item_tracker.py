@@ -15,20 +15,15 @@ A track id lost and found again moments later, dressed the same, is the same
 person: their items go with them.
 """
 
-import os
-import sys
 from collections import deque
 from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.append(os.path.join(HERE, ".."))   # back-end/: skeleton
-import skeleton  # noqa: E402  (Body, person_mask)
-
-import follow  # noqa: E402
-import palette as pal  # noqa: E402
+from pose import skeleton  # Body, person_mask
+from tracking import follow
+from tracking import palette as pal
 
 STALE_S = 3.0
 REJOIN_S = 3.0          # a new track id this soon after one was lost ...
@@ -95,7 +90,7 @@ class ItemTracker:
         self.hands = hands
         self.hold = None
         if hands is not None:
-            import hand_model
+            from tracking import hand_model
             self.hold = hand_model.HoldWatch()
         self.follow = follow.Follower(follow_params, vision)
         self.follow.same_body = self._same_clothes

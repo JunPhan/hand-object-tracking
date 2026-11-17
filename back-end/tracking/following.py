@@ -15,44 +15,35 @@ at the full frame). It then adds
         cuts a clip of each item's way (cameras).
 """
 
-import os
-import sys
-
 import cv2
 import numpy as np
 
-import engine
+from pose import engine
 
 WORK_WIDTH = 640           # the tracker works on frames this wide at most
 
 _tracker = None            # the tracking/item_tracker module, once load() ran
 
 
-def load(tracking_dir):
-    """Import tracking/item_tracker from tracking_dir. Raises ImportError with a
-    message meant for the person starting the server."""
+def load():
+    """Import tracking/item_tracker. Raises ImportError with a message meant
+    for the person starting the server."""
     global _tracker
-    tracking_dir = os.path.abspath(tracking_dir)
-    if not os.path.isfile(os.path.join(tracking_dir, "item_tracker.py")):
-        raise ImportError(f"no item_tracker.py in {tracking_dir} (point --tracking-dir at the tracking folder)")
-    if tracking_dir not in sys.path:
-        sys.path.append(tracking_dir)
-    import item_tracker
+    from tracking import item_tracker
     _tracker = item_tracker
-    return tracking_dir
 
 
 def preload_vision():
     """Load and warm up the item models (tracking/item_models) now, at start,
     instead of stalling the first pick of the day by ~1.5 s."""
-    import item_models
+    from tracking import item_models
     cfg = engine.cfg
     item_models.shared(getattr(cfg, "model_dir", item_models.MODEL_DIR), cfg.device).ready()
 
 
 def preload_actions():
     """Load and warm up the action model (tracking/action_model, VideoMAE-SSv2) now."""
-    import action_model
+    from tracking import action_model
     m = action_model.shared(engine.cfg.device)
     if m.ready():
         m.scores([[np.zeros((224, 224, 3), np.uint8)] * 16])
@@ -61,7 +52,7 @@ def preload_actions():
 def preload_hands():
     """Load and warm up the hand model (tracking/hand_model, Hands23) now. Without
     its code, detectron2 or weights it says why and the cameras go on without it."""
-    import hand_model
+    from tracking import hand_model
     m = hand_model.shared(engine.cfg.device)
     if m.ready():
         m.detect(np.zeros((480, 640, 3), np.uint8))
@@ -91,15 +82,15 @@ class SessionItems:
         follow = _tracker.follow.Params(keep_s=getattr(cfg, "item_keep", 120.0))
         vision = None
         if getattr(cfg, "item_models", True):    # YOLOE + SAM 2 + VitTrack (tracking/item_models)
-            import item_models
+            from tracking import item_models
             vision = item_models.shared(getattr(cfg, "model_dir", item_models.MODEL_DIR), cfg.device)
         actions = None                           # VideoMAE-SSv2: when a hand picks up / puts down
-        import action_model
+        from tracking import action_model
         model = action_model.shared(cfg.device)
         if model.ready():
             actions = action_model.ActionWatch(model, sync=False)   # its own thread: the camera never waits
         hands = None                             # Hands23: the object held in a hand, where it is
-        import hand_model
+        from tracking import hand_model
         model = hand_model.shared(cfg.device)
         if model.ready():
             hands = hand_model.HandsFeed(model)
