@@ -239,10 +239,30 @@ def main():
 
     # pick, then walk out of the picture holding it
     tracker = item_tracker.ItemTracker(hands=SeesPick())
-    events = run(pre + [(20, stand, frame(False, hand_r))], tracker, leave_s=10.0)   # gone after ~3 s + 6 s
+    events = run(pre + [(20, stand, frame(False, hand_r))], tracker, leave_s=26.0)
+    # gone ~3 s after the last sight (lost) + 20 s of their spot still (hidden_quiet_s)
     tr = tracker.follow.trails[0] if tracker.follow.trails else None
     good = "carried_out" in kinds(events) and tr is not None and tr.state == "gone"
     ok = check(ok, good, f"pick, walk out of the picture -> carried out: {sorted(set(kinds(events)))}")
+
+    # pick, then the pose model loses them where they are (sitting behind a high
+    # chair back: 0.11 on 2026-11-19) while they keep moving there: not carried out
+    tracker = item_tracker.ItemTracker(hands=SeesPick())
+    events, t = [], 0.0
+    for n, kp, img in pre + [(20, stand, frame(False, hand_r))]:
+        for _ in range(n):
+            events += tracker.update(t, img, [(1, kp, box_of(kp))])
+            t += 1 / FPS
+    for k in range(int(40 * FPS)):              # unseen, but their body moves where they were
+        img = frame(False)
+        dx = 8 if (k // 4) % 2 else -8          # rocking a little, as someone working at a desk
+        img[95:205] = np.roll(img[95:205], dx, axis=1)
+        events += tracker.update(t, img, [])
+        t += 1 / FPS
+    tr = tracker.follow.trails[0] if tracker.follow.trails else None
+    good = "carried_out" not in kinds(events) and tr is not None and tr.state == "held"
+    ok = check(ok, good, f"pick, then unseen for 40 s where they kept moving -> still held, not carried out: "
+                         f"{sorted(set(kinds(events)))}, {None if tr is None else tr.state}")
 
     # put down on the desk, the hand stays beside it (sitting at the desk), then
     # the detector loses the person (behind the chair). 2026-11-19 the item lay
@@ -337,7 +357,7 @@ def main():
         kp = walker(t)
         events += tracker.update(t, frame(False), [(1, kp, (kp[6, 0] - 40, 40, kp[6, 0] + 60, 290))])
         t += 1 / FPS
-    for _ in range(int(9 * FPS)):            # out of the picture
+    for _ in range(int(26 * FPS)):           # out of the picture (lost, then their spot still 20 s)
         events += tracker.update(t, frame(False), [])
         t += 1 / FPS
     tr = tracker.follow.trails[0] if tracker.follow.trails else None
@@ -407,6 +427,14 @@ def notifications(ok):
                                     review=lambda cid, r, by: reviews.append((cid, r, by)) or clip),
         workers={}, broadcast=lambda m: None)
     worker = types.SimpleNamespace(id="c1", camera=cams["c1"], ring=[])
+    # item 8 "carried out", but back in a hand before the message was due (a holder
+    # the pose model lost behind a chair): no message for it
+    back_clip = {**clip, "id": "k2", "items": [{**clip["items"][0], "id": 8}]}
+    trail8 = types.SimpleNamespace(item=types.SimpleNamespace(id=8), state="held")
+    hub.workers["c1"] = types.SimpleNamespace(session=types.SimpleNamespace(following=types.SimpleNamespace(
+        tracker=types.SimpleNamespace(follow=types.SimpleNamespace(trails=[trail8])))))
+
+    early = []                                  # "carried out" messages sent before the wait was over
 
     async def scene():
         n = notify.Notifier(hub, tmp, tmp)
@@ -415,11 +443,15 @@ def notifications(ok):
                                {"name": "Group", "chatId": "-22", "kinds": ["gone"], "images": False,
                                 "quietFrom": "00:00", "quietTo": "23:59"}]})
         n.start()
+        n.gone_confirm_s = 0.3
         t = time.time()
         n.on_item_events(worker, t, [{"type": "pick", "item": 5, "person": 2}], b"", [])
         n.on_item_events(worker, t, [{"type": "pick", "item": 6, "person": 2}], b"", [])
         n.on_broadcast({"type": "clip_saved", "clip": clip})
         n.on_broadcast({"type": "clip_saved", "clip": clip})
+        n.on_broadcast({"type": "clip_saved", "clip": back_clip})
+        early.extend(m for m in sent if m["text"] and "ra khỏi mọi camera" in m["text"])
+        await asyncio.sleep(0.6)                # past gone_confirm_s
         await n.queue.join()
         await n._update({"callback_query": {"id": "q", "data": "rv:k1:f", "from": {"username": "an"},
                                             "message": {"chat": {"id": 11}, "message_id": 1}}})
@@ -432,11 +464,13 @@ def notifications(ok):
     after = [m for m in sent if m["text"] and "ngoài giờ" in m["text"]]
     gone = [m for m in sent if m["text"] and "ra khỏi mọi camera" in m["text"]]
     group = [m for m in gone if m["chat"] == "-22"]
-    good = (len(after) == 1 and len(gone) == 2 and all(m["buttons"] for m in gone)
+    good = (len(after) == 1 and len(gone) == 2 and all(m["buttons"] for m in gone) and not early
+            and not any("Món 8" in m["text"] for m in gone)
             and group and group[0]["silent"] and not group[0]["file"]
             and reviews == [("k1", "false_alarm", "telegram:an")])
     return check(ok, good, f"notifications: a pick after hours -> 1 message (the second held back: {len(after)}); "
-                           f"an item carried out -> once to each, with Correct / Wrong ({len(gone)}), the group "
+                           f"an item carried out -> once to each after the wait ({len(early)} before), with Correct / Wrong "
+                           f"({len(gone)}), none for an item back in a hand meanwhile; the group "
                            f"silent and text only; Wrong pressed -> {reviews}; a stranger's press refused")
 
 

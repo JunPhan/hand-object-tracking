@@ -107,6 +107,11 @@ class Params:
     short_alpha: float = 0.15   # ... and fast (~0.5 s)
     gone_wait: float = 6.0      # s a still box is watched after its person left
     reattach_s: float = 5.0     # s a hand may pick up the way of an item whose person was lost
+    hidden_motion: float = 0.01 # share of the lost holder's last box moving (vs the fast background):
+                                # someone is still there, unseen by the pose model (sitting behind a
+                                # high chair back, scored < 0.15 on 2026-11-19), so not carried out ...
+    hidden_quiet_s: float = 20.0  # ... until that box has been still this long (sat still 5 s there)
+    hidden_max_s: float = 180.0 # ... or this long after they were lost (a fan, a screen in the box)
     reattach_r: float = 1.0     # ... when its tip is this close to the item, torso lengths
     reattach_body: float = 0.8  # ... and its body box this close to where the lost one was (box heights)
     reattach_after: float = 1.5 # ... and the holder unseen this long (a short occlusion keeps its id)
@@ -151,6 +156,7 @@ class Trail:
     last_tip: float = -1e9
     person_gone: bool = False
     t_gone: float | None = None
+    t_moved: float | None = None         # while its holder is lost: the last time their spot moved
     recent: deque = field(default_factory=lambda: deque(maxlen=5))   # last hand tips, for the median
     smooth_at: tuple | None = None       # the eased position (x, y)
     jumps: int = 0                       # path points in a row too far to be a move
@@ -228,9 +234,9 @@ class Follower:
             bg[fresh] = img_lab[fresh]
         mask = seen.astype(np.uint8)
         cv2.accumulateWeighted(img_lab, self.bg, self.p.alpha, mask=mask)
+        cv2.accumulateWeighted(img_lab, self.bg_short, self.p.short_alpha, mask=mask)  # also: moving_frac
         if self.vision is not None:
             cv2.accumulateWeighted(img_lab, self.bg_long, self.p.long_alpha, mask=mask)
-            cv2.accumulateWeighted(img_lab, self.bg_short, self.p.short_alpha, mask=mask)
         self.valid |= seen
         self.lab = img_lab
 
@@ -249,6 +255,18 @@ class Follower:
             return 1.0                   # never seen without someone in front: can't tell, allow
         d = np.linalg.norm(lab[y0:y1, x0:x1] - bg_long[y0:y1, x0:x1], axis=2)
         return float(((d > self.p.diff) & valid).sum() / valid.sum())
+
+    def moving_frac(self, box):
+        """Share of the box (grown by a tenth) unlike the fast background (~0.5 s):
+        something moving there now, e.g. a person the pose model does not see."""
+        h, w = self.lab.shape[:2]
+        gx, gy = 0.1 * (box[2] - box[0]), 0.1 * (box[3] - box[1])
+        x0, y0 = max(0, int(box[0] - gx)), max(0, int(box[1] - gy))
+        x1, y1 = min(w, int(box[2] + gx) + 1), min(h, int(box[3] + gy) + 1)
+        if x1 <= x0 or y1 <= y0:
+            return 0.0
+        d = np.linalg.norm(self.lab[y0:y1, x0:x1] - self.bg_short[y0:y1, x0:x1], axis=2)
+        return float((d > self.p.diff).mean())
 
     def static_frac(self, box, covered):
         """Share of the box (where no one covers it) that is static foreground:
@@ -331,7 +349,7 @@ class Follower:
         them, unless a spot they just left turns out to hold it."""
         for tr in self.trails:
             if tr.active and tr.person is person:
-                tr.person_gone, tr.t_gone = True, t
+                tr.person_gone, tr.t_gone, tr.t_moved = True, t, t   # there a moment ago
                 if tr.spot is not None:
                     tr.spot.t_left = t
                     tr.spots.append(tr.spot)
@@ -413,7 +431,11 @@ class Follower:
                 # a tracker left alone drifts onto the shelf behind
                 waiting = t - tr.t_gone < self.p.reattach_s
                 still_box = tr.box is not None and tr.box_still is not None and t - tr.t_gone < self.p.gone_wait
-                if not tr.spots and not waiting and not still_box:
+                last = getattr(tr.person, "box", None)
+                if last is not None and self.moving_frac(last) >= self.p.hidden_motion:
+                    tr.t_moved = t
+                hidden = t - tr.t_moved < self.p.hidden_quiet_s and t - tr.t_gone < self.p.hidden_max_s
+                if not tr.spots and not waiting and not still_box and not hidden:
                     ended.append((tr, "gone", None))
                 continue
             # 3. the hand that holds it, now

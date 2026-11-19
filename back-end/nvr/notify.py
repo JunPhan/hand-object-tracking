@@ -6,7 +6,8 @@ for each would be muted within a day. So only these, each as it happens:
 
     gone         an item carried out of every camera (its journey ended
                  "gone": the holder did not show up in another camera
-                 within the wait); with a picture and the clip
+                 within the wait); with a picture and the clip, sent
+                 GONE_CONFIRM_S later unless the item is back in a hand
     after_hours  someone picked something up outside working hours
     sensor       a sensor triggered (door, EAS gate, shelf weight...),
                  with the linked camera's picture
@@ -48,6 +49,9 @@ API = "https://api.telegram.org/bot{token}/{method}"
 VIDEO_MAX_BYTES = 45 * 1024 * 1024        # Telegram bots may send up to 50 MB
 WATCH_EVERY_S = 30.0
 CHATS_KEPT = 20
+GONE_CONFIRM_S = 60.0     # a "carried out" waits this long, and is dropped if the item is back in a
+                          # hand meanwhile: a holder the pose model lost behind a chair "left" the
+                          # picture, and was back with it 27 s later (2026-11-19)
 
 DEFAULTS = {
     "enabled": False,
@@ -169,9 +173,11 @@ class Notifier:
         self.tasks = []
         self.lock = threading.Lock()
         self.last_sent = {}                   # (kind, key) -> time
-        self.held = defaultdict(int)          # (kind, key) -> messages held back since
+        self.held = {}                        # (kind, key) -> [count, first, last time] held back since
         self.offline = {}                     # camera id -> (since, notified)
         self.notified_items = deque(maxlen=500)
+        self.gone_confirm_s = GONE_CONFIRM_S
+        self.pending_gone = {}                # clip id -> (TimerHandle, clip, items) of a "carried out" not sent yet
         self.day = time.strftime("%Y-%m-%d")
         self.counts = defaultdict(lambda: defaultdict(int))   # camera name -> {"pick": n, "placed": n}
         self.after_hours = 0
@@ -215,6 +221,9 @@ class Notifier:
         self.system("Server đã chạy.", key="server")
 
     async def stop(self):
+        for handle, clip, gone in list(self.pending_gone.values()):   # stopping: what is still gone goes out now
+            handle.cancel()
+            self._confirm_gone(clip, gone)
         if self.tg is not None and self.tasks:
             self.system("Server dừng.", key="server-stop")
             try:
@@ -260,10 +269,37 @@ class Notifier:
                 if it.get("state") == "gone" and it["id"] not in self.notified_items]
         if not gone:
             return
+        self.notified_items.extend(it["id"] for it in gone)
+        if self.gone_confirm_s > 0:
+            handle = asyncio.get_running_loop().call_later(self.gone_confirm_s, self._confirm_gone, clip, gone)
+            self.pending_gone[clip["id"]] = (handle, clip, gone)
+        else:
+            self._send_gone(clip, gone)
+
+    def _confirm_gone(self, clip, gone):
+        self.pending_gone.pop(clip["id"], None)
+        back = [it for it in gone if self._back_in_hand(it["id"])]
+        for it in back:
+            print(f"[notify] item {it['id']} is back in a camera's picture: no \"carried out\" message")
+        gone = [it for it in gone if it not in back]
+        if gone:
+            self._send_gone(clip, gone)
+
+    def _back_in_hand(self, item_id):
+        """Is the item followed again (held or put down) in a camera the server runs?"""
+        for worker in self.hub.workers.values():
+            items = getattr(getattr(worker, "session", None), "following", None)
+            for tr in (items.tracker.follow.trails if items is not None else ()):
+                if tr.item.id == item_id and tr.state != "gone":
+                    return True
+        return False
+
+    def _send_gone(self, clip, gone):
+        if self.hub.clips.get(clip["id"]) is None:
+            return                           # deleted meanwhile
         names = {c["id"]: c["name"] for c in self.hub.cameras.all()}
         lines = []
         for it in gone:
-            self.notified_items.append(it["id"])
             pick_cam = names.get(it.get("pickCameraId") or clip.get("cameraId"), clip.get("cameraName", ""))
             end_cam = names.get(it.get("cameraId") or clip.get("cameraId"), clip.get("cameraName", ""))
             at = clip["startedAt"] / 1000
@@ -388,11 +424,19 @@ class Notifier:
             k = (kind, key)
             wait = self.settings["cooldownMinutes"] * 60
             if time.time() - self.last_sent.get(k, 0) < wait:
-                self.held[k] += 1
+                now = time.time()
+                h = self.held.setdefault(k, [0, now, now])
+                h[0], h[2] = h[0] + 1, now
                 return
             self.last_sent[k] = time.time()
-            if self.held.pop(k, 0):
-                text += f"\n<i>(+ thêm lần trong {self.settings['cooldownMinutes']} phút trước, đã gộp)</i>"
+            h = self.held.pop(k, None)
+            if h:
+                n, first, last = h
+                when = time.strftime("%H:%M", time.localtime(first))
+                if time.strftime("%H:%M", time.localtime(last)) != when:
+                    when += "–" + time.strftime("%H:%M", time.localtime(last))
+                text += (f"\n<i>(và {n} lần nữa lúc {when}, không gửi riêng: cùng camera / cảm biến "
+                         f"chỉ gửi loại tin này 1 lần mỗi {self.settings['cooldownMinutes']} phút)</i>")
         targets = [r for r in self.settings["recipients"] if kind in r["kinds"]]
         if targets:
             self.queue.put_nowait((targets, text, photo, video, review))
