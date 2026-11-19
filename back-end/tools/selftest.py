@@ -14,6 +14,8 @@ the scene script says:
   the box tracker slides onto the hand     -> still placed where the item lies
   the track id changes while carrying      -> the item stays followed (handover)
   pick, walk out of the picture            -> carried out
+  put down, the hand stays beside it       -> placed after 8 s still, hand or not
+  ... the person lost while it lay still   -> placed, not carried out
   the hand model sees an object held with a flicker -> one item, its way the object's places
   seen in hand, then hidden, carried out      -> its way ends where it was last seen
   ... and brought back into the picture       -> the same way goes on
@@ -241,6 +243,38 @@ def main():
     tr = tracker.follow.trails[0] if tracker.follow.trails else None
     good = "carried_out" in kinds(events) and tr is not None and tr.state == "gone"
     ok = check(ok, good, f"pick, walk out of the picture -> carried out: {sorted(set(kinds(events)))}")
+
+    # put down on the desk, the hand stays beside it (sitting at the desk), then
+    # the detector loses the person (behind the chair). 2026-11-19 the item lay
+    # there 2 min, still "held"; the person lost, it ended "carried out" and the
+    # notification said so with the item in the picture.
+    # hand ~45 px from the item: not "away" (0.6 torso), not over it either
+    beside = person(wrist_r=(205, 200), elbow_r=(170, 175))
+    lying_from = (sum(n for n, _, _ in pre) + 15) / FPS          # after the put-down frames
+    cases = (
+        # 1. the hand stays: lying still that long is put down, hand or not
+        (60, None, lambda tr: tr.t_end - lying_from < 12, "still 8 s with the hand beside -> placed then"),
+        # 2. lost before that, the slow background already took the item in (here at
+        #    once: long_alpha as fast as the short one, as after 2 min): the box lay
+        #    still when they vanished, so it stayed
+        (3, follow.Params(long_alpha=0.15), lambda tr: True, "person lost while it lay still -> placed"),
+    )
+    for stay_s, params, in_time, rule in cases:
+        tracker = item_tracker.ItemTracker(follow_params=params, vision=RedVision(), hands=SeesPick())
+        script = pre + [(15, put, frame(False, lie)), (int(stay_s * FPS), beside, frame(False, None, lie)),
+                        (int(12 * FPS), None, frame(False, None, lie))]    # no one seen, the item still there
+        events, t = [], 0.0
+        for n, kp, img in script:
+            for _ in range(n):
+                events += tracker.update(t, img, [] if kp is None else [(1, kp, box_of(kp))])
+                t += 1 / FPS
+        tr = tracker.follow.trails[0] if tracker.follow.trails else None
+        good = ("carried_out" not in kinds(events) and tr is not None and tr.state == "placed"
+                and np.hypot(tr.end[0] - lie[0], tr.end[1] - lie[1] - 2) < 10 and in_time(tr))
+        ok = check(ok, good, f"put down, hand beside it: {rule}: {sorted(set(kinds(events)))}, "
+                             f"{None if tr is None else tr.state} "
+                             f"{'' if tr is None or tr.t_end is None else f'{tr.t_end - lying_from:.1f} s after it lay'} at "
+                             f"{None if tr is None or tr.end is None else tuple(round(v) for v in tr.end)}")
 
     # the hand model sees an object held from 1 s to 4 s, moving right (and
     # losing it for half a second in between: a flicker, the same hold), then

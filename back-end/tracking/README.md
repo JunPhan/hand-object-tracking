@@ -80,7 +80,7 @@ Khi Hands23 chưa cho khung vật (tay bị che, model chưa chắc):
 | 1. Vật ở đâu | **YOLOE-11s prompt-free** (Wang et al., 2025) tìm khung + mặt nạ vật trong vùng quanh bàn tay, cắt từ **frame gốc** (không phải bản 640 px) | Chọn khung gần đầu bàn tay nhất, cỡ bằng một món hàng (0,06–0,8 chiều dài thân) |
 | 2. Khung chính xác | Mặt nạ của chính YOLOE-seg | Mặt nạ món hàng → khung khít |
 | 3. Theo từng frame | **VitTrack** (OpenCV Zoo, 2023), ONNX 0,7 MB, ~5 ms/frame trên CPU | Khung món hàng mỗi frame kèm điểm tin cậy; khởi động lại mỗi lần Hands23 thấy vật. Điểm < 0,3, hoặc khung đang di chuyển mà cách tay > 1,5 chiều dài thân → bỏ, 1 s sau tìm lại |
-| 4. Đặt xuống, nằm yên | **Nền kép** (Porikli et al., "Robust Abandoned Object Detection Using Dual Foregrounds", 2008) | Khung đứng yên ≥ 1 s, tay cách khung ≥ 0,6 chiều dài thân ≥ 0,4 s, và ≥ 25 % điểm ảnh trong khung là "static foreground" (khác nền chậm, đã thuộc nền nhanh) → `placed` ở tâm khung |
+| 4. Đặt xuống, nằm yên | **Nền kép** (Porikli et al., "Robust Abandoned Object Detection Using Dual Foregrounds", 2008) | Khung đứng yên ≥ 1 s, tay cách khung ≥ 0,6 chiều dài thân ≥ 0,4 s, và ≥ 25 % điểm ảnh trong khung là "static foreground" (khác nền chậm, đã thuộc nền nhanh) → `placed` ở tâm khung. Tỉ lệ này lấy mức cao nhất từ lúc khung đứng yên, vì nền chậm "nuốt" món đồ sau ~13 s. Khung đứng yên ≥ 8 s thì `placed` dù tay vẫn ở cạnh (người ngồi bên bàn). Người bị mất dấu trong lúc khung đang nằm yên → `placed`, không phải `gone` |
 
 Server gửi thêm `box` (khung món hàng) và `label` (tên YOLOE đoán, thường sai nên giao diện không hiện) trong `items`.
 

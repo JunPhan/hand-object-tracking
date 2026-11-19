@@ -96,6 +96,12 @@ class Params:
     hand_away: float = 0.6      # ... the hand at least this far from it (torso lengths) ...
     hand_away_s: float = 0.4    # ... for this long ...
     static_frac: float = 0.25   # ... and this share of its pixels static foreground: put down
+                                # (the most since it stood still: the slow background takes a
+                                # lying item in after ~13 s, a hand that stays by it longer
+                                # then found nothing new there and the item ended "gone")
+    box_rest_s: float = 8.0     # a box still this long is put down even with the hand beside it
+                                # (someone sitting at the desk, hand by the item; Hands23, which
+                                # would say it is held, does not see it in the hand)
     wrong_frac: float = 0.1     # a still box the hand left, this little of it new there: never the item
     long_alpha: float = 0.005   # dual background: slow (15 fps: ~13 s) ...
     short_alpha: float = 0.15   # ... and fast (~0.5 s)
@@ -157,6 +163,7 @@ class Trail:
     finding: object = None      # (Future, frame it looks at) while YOLOE looks on the worker thread
     misses: int = 0
     box_still: tuple | None = None       # (t, cx, cy): the box has stayed here since t
+    still_fg: float = 0.0                # the most static foreground in it since then
     hand_away_since: float | None = None
     torso: float = 40.0
     # with the hand model (hand_model, Hands23): the object seen held in the hand
@@ -311,7 +318,7 @@ class Follower:
         tr.state, tr.t_end, tr.end = "held", None, None
         tr.person, tr.person_gone, tr.t_gone, tr.hand_away_since = person, False, None, None
         tr.tracker = tr.box = tr.finding = None
-        tr.misses, tr.box_still, tr.far_since, tr.jumps = 0, None, None, 0
+        tr.misses, tr.box_still, tr.still_fg, tr.far_since, tr.jumps = 0, None, 0.0, None, 0
         tr.spot, tr.spots, tr.still = None, [], None
         tr.recent.clear()
         tr.smooth_at, tr.last_tip, tr.next_find = None, t, 0.0
@@ -565,7 +572,7 @@ class Follower:
                 tr.tracker = v.tracker(at, box)
                 tr.box, tr.misses = box, 0
                 tr.seen_at = (t, *_center(box))
-                tr.box_still, tr.hand_away_since = (t, *_center(box)), None
+                tr.box_still, tr.still_fg, tr.hand_away_since = (t, *_center(box)), 0.0, None
                 if tr.tracker is None:      # no tracker: a box for this frame only
                     tr.box = None
             return None
@@ -597,19 +604,28 @@ class Follower:
         else:
             tr.far_since = None
         if tr.box_still is None or np.hypot(c[0] - tr.box_still[1], c[1] - tr.box_still[2]) > p.box_still_r * torso:
-            tr.box_still = (t, *c)
+            tr.box_still, tr.still_fg = (t, *c), 0.0
+        still_for = t - tr.box_still[0]
+        if still_for >= p.box_still_s:   # new there and lying still (kept: see static_frac)
+            tr.still_fg = max(tr.still_fg, self.static_frac(box, covered))
         diag = np.hypot(box[2] - box[0], box[3] - box[1])
         away = (tr.person_gone or (tip is not None and
                                    np.hypot(c[0] - tip[0], c[1] - tip[1]) > max(p.hand_away * torso, 0.75 * diag)))
         tr.hand_away_since = (tr.hand_away_since or t) if away else None
-        settled = (t - tr.box_still[0] >= p.box_still_s and tr.hand_away_since is not None
+        settled = (still_for >= p.box_still_s and tr.hand_away_since is not None
                    and t - tr.hand_away_since >= p.hand_away_s)
-        if settled and self.static_frac(box, covered) < p.wrong_frac and self.novel_frac(box) < p.wrong_frac:
+        rested = still_for >= p.box_rest_s
+        if tr.person_gone and tr.t_gone - tr.box_still[0] >= p.box_still_s:
+            # its person was lost (sitting behind a chair, turned away) while the
+            # box lay still: carried out, it would have moved with them. Not
+            # "gone": that says the item left every camera
+            return c
+        if settled and tr.still_fg < p.wrong_frac and self.novel_frac(box) < p.wrong_frac:
             # the hand went on, the box stayed on something that was always
             # there (a desk bottle next to the hand): not the item, look again
             tr.tracker, tr.box, tr.label, tr.next_find = None, None, None, t + p.find_every
             return None
-        if settled and self.static_frac(box, covered) >= p.static_frac:
+        if (settled or rested) and tr.still_fg >= p.static_frac:
             return c                     # it lies there: the box's centre
         return None
 
