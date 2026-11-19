@@ -9,11 +9,175 @@
 
 Một người và một món giữ nguyên id khi đi từ camera này sang camera khác. Trình duyệt chỉ để xem, và để quản lý camera, clip, cảm biến IoT và tài khoản.
 
-## Bối cảnh
+## 1. Tổng quan về hệ thống
 
-Đề tài bắt đầu bằng việc dựng lại **Shopformer** (CVPR 2025 Workshops), một model phát hiện trộm đồ trong cửa hàng chỉ từ khung xương người, rồi chạy nó trên camera thật. Khi đánh giá, điểm bất thường của model gần như không tách được cửa sổ có trộm với cửa sổ bình thường: AUC khoảng 0,49 trên tập PoseLift, tính theo cửa sổ 12 frame (chi tiết trong `front-end/plan/plan.md` §7.14). Lý do chính là model chỉ nhìn tư thế, không nhìn thấy món đồ, nên không biết món nào đã được cầm lên và đi đâu.
+### Giới thiệu tổng quan
 
-Vì vậy đề tài chuyển sang một câu hỏi cụ thể và kiểm chứng được hơn: **ai đã cầm món nào lên, mang đi đâu, và đặt xuống ở đâu**. Môi trường cũng chuyển từ cửa hàng sang **phòng lab**: đồ nằm ở bất cứ đâu, không có vùng kệ cố định để vẽ trước. Phần Shopformer và mọi cảnh báo đã được gỡ khỏi repo này; lịch sử còn trong repo cũ `Shopformer-reconstruction`.
+Phòng lab là nơi nhiều người dùng chung một kho đồ: dụng cụ, linh kiện, thiết bị đo, bo mạch, cáp. Đồ nằm ở khắp nơi (trên bàn, trong tủ, trên kệ) và được cầm lên, mang đi, đặt lại suốt ngày. Người phụ trách lab cần một hệ thống tự trả lời được câu hỏi: **ai đã lấy món nào, mang đi đâu, và đặt xuống ở đâu**. Hệ thống phải làm được việc đó mà không bắt mọi người ghi sổ, không dán thẻ lên từng món, và không phải tua lại hàng giờ video.
+
+Hệ thống dùng chính các camera IP sẵn có của phòng.
+- Server tự đọc camera suốt ngày đêm.
+- Khi có người cầm một món lên, server theo món đó: đánh dấu chỗ lấy, vẽ đường đi trong lúc món được cầm, đánh dấu chỗ món được đặt xuống hoặc bị mang ra khỏi hình.
+- Mỗi hành trình được cắt thành một clip ngắn có vẽ sẵn đường đi.
+
+Hệ thống cũng giúp người phụ trách lab làm việc nhanh hơn:
+- Xem lại một lần lấy đồ chỉ mất vài giây, thay vì tua hàng giờ video.
+- Nhận tin Telegram khi có chuyện đáng chú ý: đồ bị mang ra ngoài, có người lấy đồ ngoài giờ, nhiệt độ hoặc độ ẩm trong phòng vượt ngưỡng an toàn cho thiết bị.
+- Quản lý camera, cảm biến và tài khoản trên một trang web.
+
+## 2. Vision, Scope và Stakeholders
+
+### 2.1. Tình huống giả định
+
+Phòng lab A101 của một khoa Công nghệ thông tin có khoảng 10-20 sinh viên và nghiên cứu viên ra vào mỗi ngày, cùng vài trăm món đồ dùng chung: bo mạch, cảm biến, camera, cáp, dụng cụ. Phòng đã có camera IP, nhưng camera chỉ ghi hình.
+- **Tìm đồ mất nhiều công:** việc mượn trả dựa vào sổ tay và sự tự giác. Đồ hay bị để sai chỗ, hoặc bị mượn mà không trả. Mỗi lần thiếu một món, người phụ trách phải hỏi từng người hoặc tua lại video của cả ngày.
+- **Dán thẻ không khả thi:** việc dán thẻ RFID hay mã QR cho từng món đã được cân nhắc. Cách này tốn công dán, phải mua thêm đầu đọc, và đồ nhỏ hoặc đồ mới mua thường bị bỏ sót.
+- **Rủi ro về môi trường:** máy chạy GPU cả ngày làm phòng nóng lên; mùa nồm thì độ ẩm cao, dễ làm hỏng mạch điện tử.
+
+Người phụ trách lab vì vậy đặt ra yêu cầu xây dựng một hệ thống:
+- dùng lại camera sẵn có;
+- tự nhận ra lúc lấy và lúc đặt đồ;
+- lưu bằng chứng xem lại nhanh;
+- báo khi có chuyện bất thường;
+- chạy trên một máy tính trong phòng, không gửi hình người ra ngoài nếu không cần.
+
+### 2.2. Vision
+
+Xây dựng một hệ thống camera thông minh cho phòng lab:
+- **Đồ đạc:** biết ai đã cầm món nào lên, mang đi đâu, đặt ở đâu, kèm clip xem lại được trong vài giây. Không gắn thẻ lên đồ, không vẽ vùng trước.
+- **Môi trường:** biết nhiệt độ và độ ẩm của phòng.
+- **Cảnh báo:** chỉ báo những điều đáng biết.
+- **Triển khai:** chạy thời gian thực trên phần cứng phổ thông, và tôn trọng quyền riêng tư của người trong phòng.
+
+### 2.3. Scope
+
+**a. In Scope (Trong phạm vi)**
+
+- Đọc nhiều camera RTSP cùng lúc, 24/7. Webcam USB dùng được để demo.
+- Phát hiện lúc một món đồ được **cầm lên** và lúc được **đặt xuống**, ở bất kỳ đâu trong khung hình.
+- Theo **đường đi** của món trong tay. Đánh dấu chỗ đặt xuống, hoặc lúc món bị mang ra khỏi hình.
+- **Nhận lại người và món qua nhiều camera:** mỗi người, mỗi món có một id dùng chung. Hành trình qua nhiều camera được ghép thành một clip.
+- **Clip cho mỗi hành trình:** có vẽ đường đi. Người xem đánh giá Đúng / Sai.
+- Ghi **vị trí món đồ** theo từng frame ra CSV để phân tích.
+- **Cảm biến IoT:** nhiệt độ và độ ẩm từ ESP32 qua Wi-Fi, cùng các cảm biến giả lập để demo (cửa, chuyển động, cổng từ, cân kệ).
+- **Thông báo Telegram:**
+  - đồ bị mang ra khỏi mọi camera;
+  - có người lấy đồ ngoài giờ;
+  - nhiệt độ hoặc độ ẩm vượt ngưỡng, rồi trở lại bình thường;
+  - camera hoặc cảm biến mất kết nối;
+  - tin tóm tắt cuối ngày.
+- **Trang web:**
+  - lưới camera trực tiếp, chọn được số ô và kéo thả để đổi chỗ;
+  - event log;
+  - trang Clips;
+  - quản lý camera, cảm biến, thông báo và tài khoản, có phân quyền.
+
+**b. Out of Scope (Ngoài phạm vi)**
+
+- **Xác định danh tính thật** (tên, mã số sinh viên) và nhận diện khuôn mặt: id người chỉ là số ẩn danh.
+- **Biết món đồ "là gì":** hệ thống không có danh mục thiết bị. Mỗi lần lấy là một món được đánh số; tên loại do model đoán chỉ để tham khảo.
+- **Thay thế hoàn toàn quy trình mượn trả** có ký nhận và đền bù.
+- **Chức năng camera nâng cao:** điều khiển PTZ (xoay, nghiêng, zoom) và tự dò camera qua ONVIF.
+- **Ứng dụng di động riêng:** trên điện thoại dùng trình duyệt và Telegram.
+- **Đăng nhập ở phía server.** Server hiện chỉ phục vụ giao diện trên chính máy chạy nó (127.0.0.1). Đây là việc tiếp theo trước khi mở giao diện ra mạng LAN.
+
+### 2.4. Stakeholders
+
+- **Người phụ trách lab** (quản lý thiết bị)
+  - Muốn biết đồ đang ở đâu và ai đã lấy.
+  - Nhận cảnh báo khi đồ bị mang ra ngoài, khi có người lấy đồ ngoài giờ, khi phòng quá nóng hoặc quá ẩm.
+- **Trợ giảng / kỹ thuật viên**
+  - Theo dõi màn hình camera.
+  - Xem lại và đánh giá clip là Đúng hay Sai.
+- **Sinh viên, nghiên cứu viên dùng lab**
+  - Là những người được ghi hình.
+  - Cần được biết phòng có camera, và hình của họ không bị dùng sai mục đích.
+  - Có lợi khi tìm lại đồ thất lạc.
+- **Quản trị hệ thống (Admin)**
+  - Thêm và cấu hình camera, cảm biến, người nhận thông báo.
+  - Quản lý tài khoản và phân quyền.
+  - Vận hành server.
+- **Ban quản lý khoa / trường**
+  - Đặt quy định về việc lắp camera và lưu giữ dữ liệu cá nhân trong phòng lab.
+- **Nhóm phát triển (đồ án)**
+  - Cần dữ liệu để đo độ chính xác và cải thiện hệ thống: clip được đánh giá, CSV vị trí, video có đáp án ghi tay.
+
+## 3. Khảo sát hệ thống, xác định người dùng và yêu cầu
+
+### 3.1. Tìm hiểu các hệ thống liên quan
+
+Để xây dựng hệ thống, đồ án đã tham khảo các nhóm giải pháp sau.
+
+| Hệ thống | Làm được gì | Thiếu gì cho bài toán này |
+|---|---|---|
+| **Ứng dụng của camera / đầu ghi** (Tapo, Ezviz, Hikvision iVMS…) | Ghi hình, phát hiện chuyển động hoặc phát hiện người, báo qua điện thoại | Chỉ biết "có người", không biết món nào bị cầm lên và mang đi đâu |
+| **NVR mã nguồn mở** (Frigate…) | Ghi hình, phát hiện vật thể theo loại (người, xe…), clip theo sự kiện | Phát hiện vật đứng trong hình, không biết vật đang nằm trong tay ai; không có khái niệm lấy / đặt |
+| **Quản lý tài sản** (Snipe-IT, RFID, mã QR) | Danh mục thiết bị, ghi mượn / trả, biết món nào đang cho ai mượn | Phải dán thẻ và quét tay mỗi lần; không ghi lại lần chỉ dời đồ sang chỗ khác |
+| **Cửa hàng không thu ngân** (Amazon Just Walk Out) | Biết ai lấy món nào khỏi kệ | Cần rất nhiều camera, kệ có cảm biến cân và danh mục hàng cố định, không hợp cho phòng lab |
+| **Shopformer** (CVPR 2025 Workshops) [14] | Phát hiện trộm trong cửa hàng chỉ từ khung xương người | Không nhìn thấy món đồ. Khi dựng lại và đánh giá, AUC chỉ khoảng 0,49 trên PoseLift (theo cửa sổ 12 frame; `front-end/plan/plan.md` §7.14) |
+
+**Nhận xét chung:**
+- Các hệ thống sẵn có hoặc chỉ biết *có người*, hoặc cần *gắn thẻ* lên đồ.
+- Shopformer cho thấy chỉ nhìn tư thế người thì không đủ: phải nhìn **chính món đồ trong tay**.
+- Các model gần đây làm được việc này mà vẫn chạy được trên một GPU laptop:
+  - Hands23 (2023): biết bàn tay nào đang cầm vật;
+  - YOLOE (2025): tìm vật bất kỳ mà không cần danh sách loại vật cho trước;
+  - OSNet-AIN (ReID): nhận lại người qua nhiều camera.
+
+Đề tài vì vậy chuyển từ hướng "phát hiện trộm từ dáng người trong cửa hàng" sang hướng "theo hành trình của từng món đồ trong phòng lab". Phần Shopformer và các cảnh báo kiểu cửa hàng đã được gỡ khỏi repo này; lịch sử còn trong repo cũ `Shopformer-reconstruction`.
+
+### 3.2. Xác định các nhóm người dùng
+
+Quyền của từng nhóm nằm trong một bảng duy nhất: `front-end/src/domain/permissions.ts`.
+
+**3.2.1. Admin (quản trị hệ thống, người phụ trách lab)**
+- Mọi quyền của Operator và Viewer.
+- Thêm, sửa, bật tắt, xoá camera và cảm biến; lấy token cho thiết bị ESP32.
+- Xoá clip.
+- Chọn người nhận và loại tin Telegram.
+- Quản lý tài khoản và phân quyền.
+
+**3.2.2. Operator (trợ giảng, kỹ thuật viên)**
+- Xem màn hình camera trực tiếp và event log.
+- Xem clip và đánh giá Đúng / Sai.
+- Xem cảm biến; bấm "Trigger now" trên cảm biến giả lập khi demo.
+
+**3.2.3. Viewer (người được xem)**
+- Xem màn hình camera trực tiếp, danh sách camera và cảm biến.
+- Xem và tải clip.
+
+**3.2.4. Người nhận thông báo (không cần tài khoản web)**
+- Một chat Telegram (một người hoặc một nhóm) do Admin thêm vào.
+- Mỗi người nhận chọn loại tin, có ảnh hay chỉ chữ, và giờ im lặng.
+
+### 3.3. Yêu cầu
+
+**Yêu cầu chức năng**
+
+1. **Lấy / đặt đồ:** nhận ra lần lấy và lần đặt đồ chỉ từ hình ảnh, không gắn thẻ, không vẽ vùng trước.
+2. **Hành trình của món:** theo đường đi của món trong tay. Kết thúc khi món được đặt xuống hoặc bị mang ra khỏi hình. Nếu người mang món quay lại trong vòng 60 giây thì nối tiếp hành trình cũ.
+3. **Qua nhiều camera:** giữ id người và id món qua nhiều camera, và ghép hành trình thành một clip.
+4. **Lưu trữ:** lưu clip kèm mô tả và đánh giá Đúng / Sai; tự xoá clip cũ sau 30 ngày, trừ clip đã đánh dấu Đúng.
+5. **Cảm biến:** nhận số đo từ cảm biến, báo khi vượt ngưỡng cao hoặc thấp và khi trở lại bình thường.
+6. **Thông báo:** gửi Telegram theo loại tin. Mỗi loại tin cho mỗi camera hoặc cảm biến chỉ gửi tối đa một lần trong mỗi khoảng chờ chống spam.
+7. **Quản lý:** quản lý camera, cảm biến, thông báo và tài khoản trên web, có phân quyền.
+
+**Yêu cầu phi chức năng**
+
+- **Hiệu năng:** 2 camera trên một laptop RTX 4050. Hình trên màn hình theo đúng tốc độ camera gửi (25 fps); phần phân tích theo kịp ít nhất khoảng 10 fps.
+- **Độ chính xác:** đo được bằng đáp án ghi tay (`tools/score.py`). Kết quả hiện có: 6/6 lần lấy và 6/6 lần đặt trên video lab.
+- **Độ tin cậy:**
+  - Camera mất kết nối thì tự nối lại.
+  - Một frame xử lý lỗi không làm dừng camera.
+  - Restart server không làm mất id người và vẫn đếm tiếp số món trong ngày.
+- **Riêng tư và bảo mật:**
+  - Mọi xử lý chạy trên máy trong lab.
+  - Không nhận diện khuôn mặt, không lưu tên người.
+  - Mật khẩu camera không bao giờ hiện trên giao diện.
+  - Thư mục `data/` không bao giờ được commit.
+  - Thiết bị cảm biến phải gửi kèm token riêng.
+- **Dễ dùng:** chỉ cần trình duyệt. Mọi nút bị khoá đều ghi lý do. ESP32 chỉ cần nạp code một lần, mang qua lại giữa các nơi vẫn tự tìm được server.
+- **Mở rộng:** thêm camera hoặc cảm biến ngay trên giao diện. Thiết bị mới chỉ cần gửi số đo theo đúng một giao thức HTTP.
 
 ## Hệ thống làm gì
 
