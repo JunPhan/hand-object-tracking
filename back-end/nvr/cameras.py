@@ -17,9 +17,15 @@ Each enabled camera gets a CameraWorker:
                           the clip. At most --clip-max-seconds. A sensor clip
                           is --clip-seconds long. Clips never repeat footage.
                           Written as H.264 MP4.
+    ClipJoiner            an item carried from one camera's picture into
+                          another's (tracking/identity): the cameras' clips of
+                          its journey become ONE clip, cut from camera to
+                          camera to whichever sees the item, the camera's name
+                          on the picture.
 """
 
 import asyncio
+import bisect
 import os
 import re
 import threading
@@ -45,6 +51,9 @@ CLIP_TAIL_S = 1.0                # ... and keeps this much after the last thing 
 ITEM_PREROLL_S = 1.0             # an item clip starts this long before the item was picked up
 ITEM_TAIL_S = 2.0                # ... and runs this long after it was put down
 ITEM_STATE_VI = {"placed": "đặt lại", "gone": "mang ra khỏi hình"}
+JOIN_TICK_S = 1.0                # how often parked clips are checked
+SWITCH_HOLD_S = 0.7              # a journey clip stays on a camera that lost sight of the item this briefly
+MIN_SEGMENT_S = 1.0              # ... and never shows a camera for less than this (no flicker)
 
 
 def mmss(ms):
@@ -156,13 +165,46 @@ def encode_mp4(frames, start, end, fps, path):
     """[(t, jpeg, items), ...] -> H.264 MP4 of exactly (end - start) s at a
     constant fps: each output frame shows the newest input frame at its time,
     with the followed items (following) drawn on it."""
-    n = max(1, int(round((end - start) * fps)))
+    encode_segments([(frames, start, end, None)], fps, path)
 
-    def decode(f):
+
+def _fit(img, w, h):
+    """img in a w x h picture: scaled to fit, black bars for another shape."""
+    ih, iw = img.shape[:2]
+    if (iw, ih) == (w, h):
+        return img
+    k = min(w / iw, h / ih)
+    nw, nh = max(1, round(iw * k)), max(1, round(ih * k))
+    small = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
+    if (nw, nh) == (w, h):
+        return small
+    out = np.zeros((h, w, 3), np.uint8)
+    x, y = (w - nw) // 2, (h - nh) // 2
+    out[y:y + nh, x:x + nw] = small
+    return out
+
+
+def _caption(img, text):
+    k = max(1, round(img.shape[1] / 640))
+    at = (8 * k, 22 * k)
+    cv2.putText(img, text, at, cv2.FONT_HERSHEY_SIMPLEX, 0.6 * k, (0, 0, 0), 4 * k, cv2.LINE_AA)
+    cv2.putText(img, text, at, cv2.FONT_HERSHEY_SIMPLEX, 0.6 * k, (255, 255, 255), k, cv2.LINE_AA)
+    return img
+
+
+def encode_segments(segments, fps, path):
+    """[(frames, start, end, caption)] -> one H.264 MP4, the segments one
+    after the other, each (end - start) s at a constant fps (the newest frame
+    at each moment, the followed items drawn on it, the caption, e.g. the
+    camera's name, in the corner). The picture size is the first segment's."""
+    def decode(f, caption):
         img = cv2.imdecode(np.frombuffer(f[1], np.uint8), cv2.IMREAD_COLOR)
-        return following.draw_items(img, f[2]) if len(f) > 2 and f[2] else img
+        if len(f) > 2 and f[2]:
+            img = following.draw_items(img, f[2])
+        img = _fit(img, w2, h2)
+        return _caption(img, caption) if caption else img
 
-    first = decode(frames[0])
+    first = cv2.imdecode(np.frombuffer(segments[0][0][0][1], np.uint8), cv2.IMREAD_COLOR)
     h, w = first.shape[:2]
     w2, h2 = w - w % 2, h - h % 2
     container = av.open(path, mode="w", options={"movflags": "faststart"})
@@ -171,24 +213,73 @@ def encode_mp4(frames, start, end, fps, path):
         stream.width, stream.height, stream.pix_fmt = w2, h2, "yuv420p"
         stream.options = {"crf": "26", "preset": "veryfast"}
         stream.codec_context.thread_count = 2   # the live cameras need the other cores
-        idx, current = 0, first
-        for k in range(n):
-            tk = start + k / fps
-            advanced = False
-            while idx + 1 < len(frames) and frames[idx + 1][0] <= tk:
-                idx += 1
-                advanced = True
-            if advanced:
-                current = decode(frames[idx])
-            img = current
-            if img.shape[:2] != (h2, w2):
-                img = cv2.resize(img, (w2, h2)) if img.shape[:2] != (h, w) else img[:h2, :w2]
-            for packet in stream.encode(av.VideoFrame.from_ndarray(img, format="bgr24")):
-                container.mux(packet)
+        for frames, start, end, caption in segments:
+            n = max(1, int(round((end - start) * fps)))
+            idx = max(0, bisect.bisect_right([f[0] for f in frames], start) - 1)
+            current = decode(frames[idx], caption)
+            for k in range(n):
+                tk = start + k / fps
+                advanced = False
+                while idx + 1 < len(frames) and frames[idx + 1][0] <= tk:
+                    idx += 1
+                    advanced = True
+                if advanced:
+                    current = decode(frames[idx], caption)
+                for packet in stream.encode(av.VideoFrame.from_ndarray(current, format="bgr24")):
+                    container.mux(packet)
         for packet in stream.encode():
             container.mux(packet)
     finally:
         container.close()
+
+
+def journey_cuts(parts, ids, fps):
+    """How a journey clip cuts between cameras. parts: [clip] of several
+    cameras (each {"start", "end", "frames": [(t, jpeg, items)]}), ids: the
+    items of the journey. -> [(part index, t0, t1)] in time order: at each
+    moment the camera that sees one of the items held, staying on the camera
+    already shown while it does; else the one shown, else any recording;
+    moments no camera recorded are left out."""
+    looks = []
+    for clip in parts:
+        times = [f[0] for f in clip["frames"]]
+        held = [any(i["id"] in ids and i["state"] == "held" for i in (f[2] if len(f) > 2 and f[2] else ()))
+                for f in clip["frames"]]
+        looks.append((times, held))
+
+    def sees(k, t):
+        times, held = looks[k]
+        j = bisect.bisect_right(times, t) - 1
+        while j >= 0 and times[j] >= t - SWITCH_HOLD_S:
+            if held[j]:
+                return True
+            j -= 1
+        return False
+
+    t0 = min(c["start"] for c in parts)
+    t1 = max(c["end"] for c in parts)
+    step = 1.0 / fps
+    runs, cur = [], None
+    for k in range(int((t1 - t0) / step) + 1):
+        t = t0 + k * step
+        cover = [i for i, c in enumerate(parts) if c["start"] <= t <= c["end"]]
+        if not (cur in cover and sees(cur, t)):
+            seeing = [i for i in cover if sees(i, t)]
+            cur = seeing[0] if seeing else cur if cur in cover else cover[0] if cover else None
+        if runs and runs[-1][0] == cur and t - runs[-1][2] <= step * 1.5:
+            runs[-1][2] = t
+        else:
+            runs.append([cur, t, t])
+    runs = [r for r in runs if r[0] is not None]
+    merged = []
+    for r in runs:                   # a camera shown too briefly: the one before goes on, if it can
+        if merged and r[2] - r[1] < MIN_SEGMENT_S and parts[merged[-1][0]]["end"] >= r[2]:
+            merged[-1][2] = r[2]
+        elif merged and merged[-1][0] == r[0]:
+            merged[-1][2] = r[2]
+        else:
+            merged.append(r)
+    return [(k, a, b + step) for k, a, b in merged]
 
 
 class CameraWorker:
@@ -274,7 +365,7 @@ class CameraWorker:
                 continue
             t_b = time.perf_counter()
             if following.enabled():
-                await asyncio.to_thread(following.apply, self.session, t, frame, out)
+                await asyncio.to_thread(following.apply, self.session, t, frame, out, self.camera)
             t_c = time.perf_counter()
             jpeg = await asyncio.to_thread(display_jpeg, frame)
             if getattr(engine.cfg, "debug_timing", False):
@@ -335,6 +426,10 @@ class CameraWorker:
         if clip is None:
             return
 
+        now = {it["id"] for it in items}
+        for old in [i for i, it in clip["items"].items() if it["state"] == "held" and i not in now]:
+            del clip["items"][old]                   # renamed (identity: the same item in two cameras)
+            clip["busy"].pop(old, None)
         for it in items:                             # items on the way, and how their way ended
             if it["state"] == "held":
                 clip["busy"][it["id"]] = t
@@ -348,7 +443,8 @@ class CameraWorker:
             done = t >= clip["fixed_end"]
         else:                                        # every way has ended a while ago, or too long
             quiet = all(t - until > QUIET_S for until in clip["busy"].values())
-            done = quiet or t - clip["start"] >= engine.cfg.clip_max_seconds
+            clip["cut"] = t - clip["start"] >= engine.cfg.clip_max_seconds
+            done = quiet or clip["cut"]
         if done:
             self._finish_clip()
 
@@ -371,13 +467,13 @@ class CameraWorker:
         if not clip["frames"]:
             self.last_clip_end = clip["end"]
             return
+        if clip["trigger"] == "item" and not clip["items"] and not clip["sensor"]:
+            return                                   # its items were never there: no clip, no footage used
         if clip["fixed_end"] is None:                # end shortly after the last thing that happened
             last = max(clip["busy"].values(), default=clip["frames"][-1][0])
             clip["end"] = min(clip["frames"][-1][0], last + CLIP_TAIL_S)
         self.last_clip_end = clip["end"]
-        task = asyncio.create_task(self._save_clip(clip))
-        self.finishing.add(task)
-        task.add_done_callback(self.finishing.discard)
+        self.hub.joiner.add(self, clip)
 
     async def _save_clip(self, clip):
         store = self.hub.clips
@@ -399,14 +495,10 @@ class CameraWorker:
             end_ms = None if it["endT"] is None else min(duration_ms, int((it["endT"] - clip["start"]) * 1000))
             items.append({"id": it["id"], "trackId": it["trackId"], "state": it["state"],
                           "certain": it["certain"], "pickOffsetMs": pick_ms, "endOffsetMs": end_ms,
-                          "path": it["path"], "end": it["end"]})
+                          "path": it["path"], "end": it["end"], "from": it.get("from"),
+                          "endedIn": it.get("endedIn")})
         if items:
-            said = []
-            for it in items:
-                how = (f"{ITEM_STATE_VI.get(it['state'], it['state'])} lúc {mmss(it['endOffsetMs'])}"
-                       if it["endOffsetMs"] is not None else "vẫn đang cầm khi clip kết thúc")
-                said.append(f"Món {it['id']} (người #{it['trackId']}): lấy lúc {mmss(it['pickOffsetMs'])}, {how}")
-            description = "; ".join(said)
+            description = _describe(items)
         meta = {"id": cid, "cameraId": self.id,
                 "cameraName": self.camera["name"], "label": clip["label"],
                 "trigger": clip["trigger"], "sensorName": clip["sensor"],
@@ -417,4 +509,171 @@ class CameraWorker:
         store.add(meta)
         print(f"[camera] {self.camera['name']}: clip {rel} "
               f"({duration_ms / 1000:.1f}s, {clip['label']}) {description}")
+        self.hub.clip_saved(public_clip(meta))
+
+
+def _describe(items, where=None):
+    """Clip items -> "Món 1 (người #4): lấy lúc 0:01, đặt lại lúc 0:07; ..."."""
+    said = []
+    for it in items:
+        how = (f"{ITEM_STATE_VI.get(it['state'], it['state'])} lúc {mmss(it['endOffsetMs'])}"
+               if it["endOffsetMs"] is not None else "vẫn đang cầm khi clip kết thúc")
+        who = f"#{it['trackId']}" if it["trackId"] is not None else "chưa rõ"
+        place = f" ({where(it)})" if where else ""
+        said.append(f"Món {it['id']} (người {who}): lấy lúc {mmss(it['pickOffsetMs'])}, {how}{place}")
+    return "; ".join(said)
+
+
+class ClipJoiner:
+    """The server's clips of one item journey across cameras -> one clip.
+
+    A camera's finished clip whose items are still on their way (held in
+    another camera's picture, or carried out of every picture with the holder
+    yet to show up: identity.Registry), or in another camera's clip still
+    being recorded, is parked; the clips of the same items that finish later
+    join it. When none of its items can go on any more, the parked clips are
+    written as one (journey_cuts: from camera to camera); a clip that never
+    had company is written as it is."""
+
+    def __init__(self, hub):
+        self.hub = hub
+        self.groups = []                 # {"parts": [(worker, clip)], "ids": set, "since": t}
+        self.finishing = set()           # encoding tasks
+        self.ticker = None
+
+    def add(self, worker, clip):
+        ids = set(clip["items"])
+        # a journey goes on in a clip of ANOTHER camera; the same camera's next clip is its own
+        # (an item carried out and back into one picture would chain every clip of that camera)
+        joined = [g for g in self.groups if g["ids"] & ids and any(w is not worker for w, _ in g["parts"])]
+        for g in joined:
+            self.groups.remove(g)
+        group = {"parts": [p for g in joined for p in g["parts"]] + [(worker, clip)],
+                 "ids": ids.union(*(g["ids"] for g in joined)),
+                 "since": min([g["since"] for g in joined] + [time.time()])}
+        if self._waits(group):
+            self.groups.append(group)
+            if self.ticker is None or self.ticker.done():
+                self.ticker = asyncio.create_task(self._tick())
+        else:
+            self._save(group)
+
+    def _waits(self, group):
+        """Can the journey of one of its items still go on in a clip to come?"""
+        if not group["ids"] or not following.across_cameras() or any(c.get("cut") for _, c in group["parts"]):
+            return False
+        if time.time() - group["since"] > 3 * engine.cfg.clip_max_seconds:
+            return False                 # never wait forever
+        mine = {id(clip) for _, clip in group["parts"]}
+        theirs = {id(w) for w, _ in group["parts"]}
+        recording = set()
+        for w in self.hub.workers.values():          # another camera's clip of the same items
+            if w.clip is not None and id(w.clip) not in mine and id(w) not in theirs:
+                recording |= set(w.clip["items"])
+        if any(i in recording for i in group["ids"]):
+            return True
+        # still on its way, out of this picture: it may show up in another camera
+        last = {w.id for w, _ in group["parts"]}
+        return any(following.journey_open(i, besides=last) for i in group["ids"])
+
+    async def _tick(self):
+        while self.groups:
+            await asyncio.sleep(JOIN_TICK_S)
+            for g in [g for g in self.groups if not self._waits(g)]:
+                self.groups.remove(g)
+                self._save(g)
+
+    async def flush(self):
+        """Server stopping: write every parked clip now."""
+        for g in self.groups:
+            self._save(g)
+        self.groups = []
+        if self.finishing:
+            await asyncio.gather(*self.finishing, return_exceptions=True)
+
+    def _save(self, group):
+        parts = sorted(group["parts"], key=lambda p: p[1]["start"])
+        if len({id(w) for w, _ in parts}) == 1 and len(parts) == 1:
+            worker, clip = parts[0]
+            coro = worker._save_clip(clip)
+        else:
+            coro = self._save_journey(parts, group["ids"])
+        task = asyncio.create_task(coro)
+        self.finishing.add(task)
+        task.add_done_callback(self.finishing.discard)
+
+    async def _save_journey(self, parts, ids):
+        store, fps = self.hub.clips, engine.cfg.camera_fps
+        clips = [clip for _, clip in parts]
+        cuts = journey_cuts(clips, ids, fps)
+        if not cuts:
+            return
+        out0, segments, runs = 0.0, [], []
+        for k, a, b in cuts:
+            worker, clip = parts[k]
+            name = worker.camera["name"]
+            segments.append((clip["frames"], a, b, name))
+            runs.append({"cameraId": worker.id, "cameraName": name, "t0": a, "t1": b, "out0": out0})
+            out0 += b - a
+        total = out0
+
+        def offset(t):
+            """Server time -> ms into the joined clip (a moment no camera shows: the next one shown)."""
+            for r in runs:
+                if t < r["t0"]:
+                    return round(r["out0"] * 1000)
+                if t <= r["t1"]:
+                    return round((r["out0"] + t - r["t0"]) * 1000)
+            return int(total * 1000)
+
+        first = runs[0]
+        started_ms = int(first["t0"] * 1000)
+        cid, rel = store.new_file(first["cameraId"], started_ms)
+        path = os.path.join(store.data_dir, rel)
+        try:
+            await asyncio.to_thread(encode_segments, segments, fps, path)
+        except Exception as e:  # a clip that can't be written must not stop the cameras
+            print(f"[camera] journey clip not saved: {e}")
+            return
+        duration_ms = int(total * 1000)
+        # each item once: its pick from the camera that saw it first, its end from where it ended
+        merged = {}
+        for (worker, clip) in parts:
+            for it in clip["items"].values():
+                m = merged.setdefault(it["id"], {"first": (worker, it), "last": (worker, it)})
+                if it["pickT"] < m["first"][1]["pickT"]:
+                    m["first"] = (worker, it)
+                last = m["last"][1]
+                ends = (it["endT"] is None, it.get("endedIn") is None, it["endT"] or 0)
+                if ends > (last["endT"] is None, last.get("endedIn") is None, last["endT"] or 0):
+                    m["last"] = (worker, it)
+        items = []
+        for m in sorted(merged.values(), key=lambda m: m["first"][1]["pickT"]):
+            (w0, a), (w1, b) = m["first"], m["last"]
+            items.append({"id": b["id"], "trackId": b["trackId"] if b["trackId"] is not None else a["trackId"],
+                          "state": b["state"], "certain": a["certain"],
+                          "pickOffsetMs": offset(a["pickT"]),
+                          "endOffsetMs": None if b["endT"] is None else min(duration_ms, offset(b["endT"])),
+                          "path": b["path"], "end": b["end"], "cameraId": w1.id,
+                          "pickCameraId": w0.id})
+        names = {w.id: w.camera["name"] for w, _ in parts}
+        shown = []                       # the cameras in the order shown, a camera shown again listed again
+        for r in runs:
+            if shown and shown[-1]["cameraId"] == r["cameraId"]:
+                continue
+            shown.append({"cameraId": r["cameraId"], "cameraName": r["cameraName"],
+                          "offsetMs": int(r["out0"] * 1000)})
+        description = _describe(items, lambda it: names.get(it["cameraId"], ""))
+        description += ". Camera: " + " → ".join(f"{p['cameraName']} {mmss(p['offsetMs'])}" for p in shown)
+        sensor = next((c["sensor"] for c in clips if c["sensor"]), None)
+        meta = {"id": cid, "cameraId": first["cameraId"], "cameraName": first["cameraName"],
+                "cameraIds": list(dict.fromkeys(r["cameraId"] for r in runs)), "parts": shown,
+                "label": clips[0]["label"], "trigger": "item", "sensorName": sensor,
+                "startedAt": started_ms, "endedAt": int(runs[-1]["t1"] * 1000),
+                "durationMs": duration_ms, "items": items, "description": description,
+                "mimeType": "video/mp4", "sizeBytes": os.path.getsize(path),
+                "review": "pending", "reviewedBy": None, "reviewedAt": None, "file": rel}
+        store.add(meta)
+        print(f"[camera] journey clip {rel} ({duration_ms / 1000:.1f}s, "
+              f"{' → '.join(p['cameraName'] for p in shown)}) {description}")
         self.hub.clip_saved(public_clip(meta))

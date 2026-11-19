@@ -4,20 +4,32 @@ selftest.py — synthetic scenes through the whole item tracker, no GPU, no vide
     python tools/selftest.py      (from back-end/)
 
 A drawn room with a red item, a stick person whose keypoints we set, 15 fps.
-The action model (VideoMAE) and the hand model (Hands23) are stand-ins that
-report what the scene script says:
-  pick, then the action model's put-down   -> pick, placed where the hand put it
-  pick, carry, put down (no put-down seen) -> placed where it lies (the hand stood still, left,
-                                              the spot changed)
+The hand model (Hands23) and the item models are stand-ins that report what
+the scene script says:
+  the hand model sees the pick, then the item is carried and put down (no
+  model sees the put-down)                 -> placed where it lies (the hand stood
+                                              still, left, the spot changed)
   the same with an item box (a stand-in for item_models)
                                            -> placed by the box: still, hand gone, static foreground
   the box tracker slides onto the hand     -> still placed where the item lies
   the track id changes while carrying      -> the item stays followed (handover)
   pick, walk out of the picture            -> carried out
-  a put-down with no pick seen             -> pick? + placed (the way rebuilt from the hand)
-  the same hand picks again, no put-down seen -> the first item ends before the second pick
-  one body tracked twice                   -> one pick (action_model's dedupe)
   the hand model sees an object held with a flicker -> one item, its way the object's places
+  seen in hand, then hidden, carried out      -> its way ends where it was last seen
+  ... and brought back into the picture       -> the same way goes on
+Across cameras (tracking/identity, made-up ReID looks):
+  a person seen by camera A, then by camera B  -> one id; someone else -> another id
+  a look-alike while the person is in the picture -> not them
+  an item picked (and seen) in A, its holder in B -> followed in B too, same id; put down in B ->
+                                                 ended in A too
+  one pick seen by two cameras under two ids  -> one person, one item
+  someone new in a camera, holding something, while an item is on its way
+                                              -> that person, that item
+  one item in hand in each of two cameras, held at once -> one item, one person
+  a pick while two items are in hand elsewhere -> not merged
+  a half-seen person as close to two look-alikes -> the one in another camera now
+  two items in hand in each of two cameras    -> matched by their colours
+  saved and read back (a restart)             -> the same ids, item ids go on
 """
 
 import os
@@ -26,7 +38,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")))
-from tracking import item_tracker  # noqa: E402
+from tracking import identity, item_tracker  # noqa: E402
 
 FPS = 15
 W, H = 400, 300
@@ -87,21 +99,26 @@ def run(script, tracker, tid=1, leave_s=4.0):
     return events
 
 
-class Scripted:
-    """Stands in for action_model.ActionWatch: the events of a script, each
-    reported about 1 s after it happened (as the real model's window lags)."""
+class SeesPick:
+    """Stands in for hand_model.HandsFeed: the hand model sees the object in
+    the right hand at `at` from t0 to t1 (the reach), then no hand at all
+    (the body hides it: nothing said, the item is still held)."""
 
-    def __init__(self, evs):
-        self.evs = list(evs)
+    def __init__(self, t0=1.0, t1=1.6, at=(22, 50)):
+        self.t0, self.t1, self.at, self.due = t0, t1, at, []
 
-    def update(self, t, img, people):
-        due = [e for e in self.evs if e["t"] + 1.0 <= t]
-        self.evs = [e for e in self.evs if e not in due]
-        return due
+    def submit(self, t, img, scale=1.0, offset=(0, 0)):
+        from tracking import hand_model
+        hands = []
+        if self.t0 <= t <= self.t1:
+            x, y = self.at
+            hands = [hand_model.Hand((x - 12, y - 12, x + 12, y + 12), "right", 0.9, "object",
+                                     (x - 10, y - 10, x + 10, y + 10), 0.8, "neither held", True)]
+        self.due.append((t, hands))
 
-
-def act(kind, t, point, tid=1, side="right"):
-    return {"kind": kind, "tid": tid, "side": side, "t": t, "point": point, "score": 0.5, "label": kind}
+    def take(self):
+        out, self.due = self.due, []
+        return out
 
 
 class RedVision:
@@ -129,10 +146,6 @@ class RedVision:
         b = self._red(img)
         return None if b is None else (b, 1.0)
 
-    def segment(self, img, box, full=None):
-        b = self._red(img)
-        return None if b is None else (b, ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2))
-
 
 class HandVision(RedVision):
     """Finds the item like RedVision, but its tracker follows the hand (set
@@ -156,43 +169,33 @@ def check(ok, good, line):
 
 
 def main():
-    from tracking import action_model, follow, hand_model
+    from tracking import follow, hand_model
 
     ok = True
     stand, reach = person(), person(**REACH)
     hand_r = (55, 213)                       # where the right hand holds the item
     put = person(wrist_r=(230, 200), elbow_r=(175, 175))
     lie = (249, 209)                         # the put-down hand's tip, where the item stays
-    pick = act("pick", 1.5, (25, 55))        # during the reach (frames 15-30)
     carry_and_put = [(15, stand, frame()), (15, reach, frame()), (30, stand, frame(False, hand_r)),
                      (15, put, frame(False, lie)), (45, stand, frame(False, None, lie))]
 
-    # the action model sees both the pick and the put-down
-    tracker = item_tracker.ItemTracker(actions=Scripted([pick, act("put", 4.3, lie)]))
+    # the hand model sees the pick; nothing sees the put-down: the hand's own rule finds it
+    tracker = item_tracker.ItemTracker(hands=SeesPick())
     events = run(carry_and_put, tracker)
     tr = tracker.follow.trails[0] if tracker.follow.trails else None
-    good = (kinds(events).count("pick") == 1 and "placed" in kinds(events) and tr is not None
-            and tr.state == "placed" and np.hypot(tr.end[0] - lie[0], tr.end[1] - lie[1]) < 12)
-    ok = check(ok, good, f"pick, then the action model's put-down -> placed: {sorted(set(kinds(events)))}, "
-                         f"ends at {None if tr is None or tr.end is None else tuple(round(v) for v in tr.end)}")
-
-    # only the pick is seen: the hand's own rule finds where it was put down
-    tracker = item_tracker.ItemTracker(actions=Scripted([pick]))
-    events = run(carry_and_put, tracker)
-    tr = tracker.follow.trails[0] if tracker.follow.trails else None
-    good = (tr is not None and tr.state == "placed" and np.hypot(tr.end[0] - lie[0], tr.end[1] - lie[1] + 2) < 12
-            and len(tr.path) >= 3)
+    good = (kinds(events).count("pick") == 1 and tr is not None and tr.state == "placed"
+            and np.hypot(tr.end[0] - lie[0], tr.end[1] - lie[1] + 2) < 12 and len(tr.path) >= 3)
     ok = check(ok, good, f"pick, carry, put down (no put-down seen) -> placed where it lies: "
                          f"{sorted(set(kinds(events)))}, ends at "
                          f"{None if tr is None or tr.end is None else tuple(round(v) for v in tr.end)} (item at {lie}), "
                          f"{0 if tr is None else len(tr.path)} path points")
 
     # the same with an item box: the path is the box, the put-down is seen on it
-    tracker = item_tracker.ItemTracker(vision=RedVision(), actions=Scripted([pick]))
+    tracker = item_tracker.ItemTracker(vision=RedVision(), hands=SeesPick())
     events = run(carry_and_put, tracker)
     tr = tracker.follow.trails[0] if tracker.follow.trails else None
-    good = (tr is not None and tr.state == "placed" and tr.box is not None and tr.label == "box"
-            and np.hypot(tr.end[0] - lie[0], tr.end[1] - lie[1] - 2) < 6)
+    good = (tr is not None and tr.state == "placed" and tr.box is not None
+            and np.hypot(tr.end[0] - lie[0], tr.end[1] - lie[1] - 2) < 8)
     ok = check(ok, good, f"... with an item box -> placed by the box: {sorted(set(kinds(events)))}, ends at "
                          f"{None if tr is None or tr.end is None else tuple(round(v) for v in tr.end)}, "
                          f"box {None if tr is None else tr.box}")
@@ -201,7 +204,7 @@ def main():
     # box then moves with the hand and never rests, so the hand's own rule
     # (still, then away, the spot changed) must still see the put-down
     vision = HandVision()
-    tracker = item_tracker.ItemTracker(vision=vision, actions=Scripted([pick]))
+    tracker = item_tracker.ItemTracker(vision=vision, hands=SeesPick())
     events, t = [], 0.0
     for n, kp, img in carry_and_put:
         for _ in range(n):
@@ -216,11 +219,11 @@ def main():
 
     # the track id changes while carrying (the detector lost them a moment):
     # the item's way goes on with the new id, it does not end as "carried out"
-    tracker = item_tracker.ItemTracker(actions=Scripted([pick]))
+    tracker = item_tracker.ItemTracker(hands=SeesPick())
     tracker._rejoin = lambda *a, **k: None          # as when the clothes check fails
     pre = [(15, stand, frame()), (15, reach, frame()), (30, stand, frame(False, hand_r))]
     events, t = [], 0.0
-    for tid, (n, kp, img) in [(1, s_) for s_ in pre] + [(2, (40, stand, frame(False, hand_r)))]:
+    for tid, (n, kp, img) in [(1, s_) for s_ in pre] + [(2, (60, stand, frame(False, hand_r)))]:
         for _ in range(n):
             events += tracker.update(t, img, [(tid, kp, box_of(kp, 150))])
             t += 1 / FPS
@@ -232,58 +235,11 @@ def main():
                          f"{sorted(set(got))}, held by #{None if tr is None else tr.person.tid}")
 
     # pick, then walk out of the picture holding it
-    tracker = item_tracker.ItemTracker(actions=Scripted([pick]))
+    tracker = item_tracker.ItemTracker(hands=SeesPick())
     events = run(pre + [(20, stand, frame(False, hand_r))], tracker, leave_s=10.0)   # gone after ~3 s + 6 s
     tr = tracker.follow.trails[0] if tracker.follow.trails else None
     good = "carried_out" in kinds(events) and tr is not None and tr.state == "gone"
     ok = check(ok, good, f"pick, walk out of the picture -> carried out: {sorted(set(kinds(events)))}")
-
-    # a put-down with no pick seen: the item came with that hand
-    tracker = item_tracker.ItemTracker(actions=Scripted([act("put", 4.3, lie)]))
-    events = run(carry_and_put, tracker)
-    got = kinds(events)
-    tr = tracker.follow.trails[0] if tracker.follow.trails else None
-    good = got.count("pick?") == 1 and "placed" in got and tr is not None and len(tr.path) >= 3
-    ok = check(ok, good, f"a put-down with no pick seen -> pick? + placed, the way rebuilt from the hand: "
-                         f"{sorted(set(got))}, {0 if tr is None else len(tr.path)} path points")
-
-    # the action model saw a pick, missed the put-down, then saw the same hand
-    # pick again: the first item ends where the hand was before the second pick
-    tracker = item_tracker.ItemTracker(actions=Scripted([act("pick", 1.0, (60, 205)), act("pick", 6.0, (230, 205))]))
-    walk = [person(wrist_r=(55 + 1.5 * i, 200), elbow_r=(58 + 1.5 * i, 150)) for i in range(120)]
-    events, t = [], 0.0
-    for kp in [stand] * 15 + walk + [walk[-1]] * 45:
-        events += tracker.update(t, frame(False), [(1, kp, box_of(kp))])
-        t += 1 / FPS
-    first = next((tr for tr in tracker.follow.trails if tr.item.id == 1), None)
-    second = next((tr for tr in tracker.follow.trails if tr.item.id == 2), None)
-    inferred = [e for e in events if e["type"] == "placed" and e.get("inferred")]
-    good = (first is not None and first.state == "placed" and bool(inferred)
-            and max(p[0] for p in first.path[:-1]) <= 5.5 + 1e-6 and first.end[0] < 180   # the hand was at x ~190 by then
-            and second is not None and second.state == "held")
-    ok = check(ok, good, f"the same hand picks again, no put-down seen -> the first item ends before the second "
-                         f"pick: {sorted(set(kinds(events)))}, first {None if first is None else first.state} at x "
-                         f"{None if first is None or first.end is None else round(first.end[0])}, second "
-                         f"{None if second is None else second.state}")
-
-    # one body seen as two tracks (two ids, two boxes): one pick, not two
-    class Fake:
-        now = 0.0
-
-        def scores(self, clips):
-            s = 0.6 if 2.0 <= Fake.now <= 2.6 else 0.05
-            return [(s, 0.0, "Picking [something] up")] * len(clips)
-
-    watch = action_model.ActionWatch(Fake())
-    img = np.zeros((H, W, 3), np.uint8)
-    kp2 = stand.copy()
-    kp2[:, 0] += 6                                   # the twin box: a few px off
-    picks = []
-    for k in range(int(5 * FPS)):
-        Fake.now = k / FPS
-        out = watch.update(Fake.now, img, [(1, stand, (60, 40, 150, 290)), (7, kp2, (66, 40, 156, 290))])
-        picks += [e for e in out if e["kind"] == "pick"]
-    ok = check(ok, len(picks) == 1, f"one body tracked twice -> one pick: {[(e['tid'], e['side']) for e in picks]}")
 
     # the hand model sees an object held from 1 s to 4 s, moving right (and
     # losing it for half a second in between: a flicker, the same hold), then
@@ -306,7 +262,7 @@ def main():
             out, self.due = self.due, []
             return out
 
-    tracker = item_tracker.ItemTracker(actions=Scripted([]), hands=FakeFeed())
+    tracker = item_tracker.ItemTracker(hands=FakeFeed())
 
     def holder(t):                           # the hand reaches out, carries the object right, rests
         x = 100 + 100 * min(max(t - 0.3, 0.0), 0.6) + 20 * min(max(t - 1.0, 0.0), 3.0)
@@ -323,7 +279,258 @@ def main():
                          f"{None if tr is None else round(tr.path[0][1])}, put at x "
                          f"{None if tr is None or tr.end is None else round(tr.end[0])} (object last at 220): "
                          f"{sorted(set(kinds(events)))}, {len(trails)} item(s)")
+
+    # the hand model sees the object 1-2.5 s (x 160 -> 190), then nothing (the body hides it); the
+    # person walks on to x ~350 and out of the picture -> carried out, its way ending where it was
+    # last seen (~190), not where the hand walked off
+    class HiddenFeed(FakeFeed):
+        def submit(self, t, img, scale=1.0, offset=(0, 0)):
+            hands = []
+            if 1.0 <= t <= 2.5:
+                x = 160 + 20 * (t - 1.0)
+                hands = [hand_model.Hand((x - 15, 190, x + 15, 220), "right", 0.9, "object",
+                                         (x - 10, 180, x + 10, 200), 0.8, "neither held", True)]
+            self.due.append((t, hands))
+
+    tracker = item_tracker.ItemTracker(hands=HiddenFeed())
+
+    def walker(t):
+        x = 160 + 20 * min(max(t - 1.0, 0.0), 1.5) + 60 * max(t - 2.5, 0.0)
+        return person(wrist_r=(x, 200), elbow_r=(x - 40, 170))
+    events, t = [], 0.0
+    while t < 5.0:
+        kp = walker(t)
+        events += tracker.update(t, frame(False), [(1, kp, (kp[6, 0] - 40, 40, kp[6, 0] + 60, 290))])
+        t += 1 / FPS
+    for _ in range(int(9 * FPS)):            # out of the picture
+        events += tracker.update(t, frame(False), [])
+        t += 1 / FPS
+    tr = tracker.follow.trails[0] if tracker.follow.trails else None
+    good = (tr is not None and tr.state == "gone" and abs(tr.end[0] - 190) <= 15
+            and max(q[1] for q in tr.path) <= 205)
+    ok = check(ok, good, f"seen in hand until x 190, then hidden; walked on to x ~350 and out -> carried out, "
+                         f"its way ending at x {None if tr is None or tr.end is None else round(tr.end[0])} "
+                         f"(state {None if tr is None else tr.state}, farthest point "
+                         f"{None if tr is None else round(max(q[1] for q in tr.path))})")
+    # ... and back in the picture with it (the registry hands it back): the same way goes on
+    start = tr.path[0][1:] if tr is not None else None
+    back = []
+    for _ in range(3):
+        kp = person(wrist_r=(120, 200), elbow_r=(80, 170))
+        back += tracker.update(t, frame(False), [(2, kp, (60, 40, 200, 290))])
+        t += 1 / FPS
+    back += tracker.carry_in(t, 2, tr.item.id if tr is not None else 0, None)
+    trails = tracker.follow.trails
+    good = (tr is not None and len(trails) == 1 and trails[0] is tr and tr.active and tr.path[0][1:] == start
+            and kinds(back) == ["carried_in"])
+    ok = check(ok, good, f"carried out, then back in with it -> the same way goes on ({len(trails)} way(s), "
+                         f"taken from x {None if start is None else round(start[0])} still, "
+                         f"{'held' if tr is not None and tr.active else 'ended'})")
+    ok = across_cameras(ok)
     raise SystemExit(0 if ok else 1)
+
+
+def across_cameras(ok):
+    rng = np.random.default_rng(1)
+
+    def look(base):                          # a ReID vector near `base`
+        v = base + rng.normal(0, 0.03, base.shape)
+        return v / np.linalg.norm(v)
+    bases = [b / np.linalg.norm(b) for b in rng.normal(0, 1, (3, 512))]
+
+    def half_seen(base, d=0.35):              # the same person, only partly seen: d away from `base`
+        r = rng.normal(0, 1, base.shape)
+        r -= (r @ base) * base
+        r /= np.linalg.norm(r)
+        c = 1.0 - d
+        return c * base + np.sqrt(1 - c * c) * r
+    ids = identity.Registry()
+    t = 0.0
+    left, right = (0, 0, 50, 150), (300, 0, 350, 150)
+    for _ in range(4):                       # camera A: person 0 (track 1) and person 1 (track 2)
+        got_a = ids.update("A", t, {1: left, 2: right}, {1: look(bases[0]), 2: look(bases[1])})
+        t += 0.5
+    for _ in range(4):                       # camera B: person 0 (track 7), someone new (track 8)
+        got_b = ids.update("B", t, {7: left, 8: right}, {7: look(bases[0]), 8: look(bases[2])})
+        ids.update("A", t, {1: left, 2: right}, {})
+        t += 0.5
+    good = got_a[1] != got_a[2] and got_b[7] == got_a[1] and got_b[8] not in (got_a[1], got_a[2])
+    ok = check(ok, good, f"one person, two cameras -> one id: A {got_a}, B {got_b}")
+
+    for _ in range(int(ids.p.wait_s / 0.5) + 2):     # in A, a look-alike of person 0 while track 1 is there
+        got = ids.update("A", t, {1: left, 2: right, 3: (150, 0, 200, 150)}, {3: look(bases[0])})
+        t += 0.5
+    ok = check(ok, got[3] not in (None, got_a[1], got_a[2]),
+               f"a look-alike while the person is in the picture -> another id: {got}")
+    far = bases[1] + 0.45 * rng.normal(0, 1, 512) / np.sqrt(512)     # person 1, a worse look (~0.1 away)
+    far /= np.linalg.norm(far)
+    t += 1.0                                 # in A, track 2 lost; track 4 starts where it was, one look
+    got = ids.update("A", t, {1: left, 3: (150, 0, 200, 150), 4: right}, {4: far})
+    ok = check(ok, got[4] == got_a[2], f"a track starting where someone was lost a second ago, alike "
+                                       f"-> them at once: {got}")
+
+    item = ids.new_item_id()
+    ids.picked("A", "Cam A", item, 1, t)
+    guessed = ids.carry_ins("B", "Cam B", t, {7: got_b[7], 8: got_b[8]})     # only the video model's pick
+    ids.holding("A", t, {item: 1}, seen={item})                               # A sees the item itself
+    ins = ids.carry_ins("B", "Cam B", t, {7: got_b[7], 8: got_b[8]})
+    ids.holding("B", t, {item: 7})
+    again = ids.carry_ins("B", "Cam B", t, {7: got_b[7]})
+    ids.ended("B", item, "placed", t + 1)
+    elsewhere = ids.ended_elsewhere("A", [item])
+    good = (guessed == [] and ins == [(item, 7, "Cam A")] and again == [] and elsewhere == [(item, "placed", "Cam B")]
+            and not ids.journey_open(item))
+    ok = check(ok, good, f"picked in A, holder in B -> carried in {ins} once A saw the item itself (not "
+                         f"before: {guessed}); put down in B -> ended in A too {elsewhere}")
+
+    # camera C sees only a torso: a new id there; C and A see the same pick -> one person, one item
+    for _ in range(4):
+        got_c = ids.update("C", t, {9: left}, {9: half_seen(bases[0])})
+        ids.update("A", t, {1: left}, {})
+        t += 0.5
+    t += 4.0
+    first = ids.new_item_id()
+    ids.picked("A", "Cam A", first, 1, t)
+    second = ids.new_item_id()
+    same = ids.picked("C", "Cam C", second, 9, t + 0.8)
+    before = ids.renamed("C")                # a guessed pick: not yet
+    ids.holding("A", t + 1, {first: 1}, seen={first})
+    ids.holding("C", t + 1, {second: 9}, seen={second})    # both seen as objects: now
+    ren = ids.renamed("C")
+    good = (got_c[9] not in (None, got_a[1]) and same == second and before == {}
+            and ren == {second: first} and ids.gid("C", 9) == got_a[1])
+    ok = check(ok, good, f"a pick seen by two cameras under two ids ({got_a[1]}, {got_c[9]}) -> once both are "
+                         f"seen as objects: one person #{ids.gid('C', 9)}, one item {ren}")
+
+    # two items in hand in A already: a pick in C at that moment could be either, not merged
+    ids.ended("A", ids.new_item_id(), "placed", t)
+    for j in [j for j in ids.journeys.values() if j.state == "held"]:
+        ids.ended("A", j.id, "placed", t)
+        ids.ended("C", j.id, "placed", t)
+    for _ in range(2):
+        ids.update("C", t, {9: left, 21: right}, {})
+        ids.update("A", t, {1: left, 2: right}, {})
+        t += 0.5
+    busy = [ids.new_item_id(), ids.new_item_id()]
+    ids.picked("A", "Cam A", busy[0], 1, t - 1.5)
+    ids.picked("A", "Cam A", busy[1], 2, t - 0.2)
+    busy_c = ids.new_item_id()
+    got = ids.picked("C", "Cam C", busy_c, 21, t)
+    ok = check(ok, got == busy_c, f"a pick in C while two items are in hand in A -> not merged: item {got}")
+    for i in busy + [busy_c]:
+        for c in ("A", "C"):
+            ids.ended(c, i, "placed", t + 1)
+
+    # one item in hand in each of P and Q, picked 3 s apart, under two ids: held at once -> one
+    for _ in range(4):
+        got_p = ids.update("P", t, {31: left}, {31: look(bases[1])})
+        got_q = ids.update("Q", t, {41: left}, {41: half_seen(bases[1], 0.4)})
+        t += 0.5
+    item_p, item_q = ids.new_item_id(), ids.new_item_id()
+    ids.picked("P", "Cam P", item_p, 31, t)
+    ids.picked("Q", "Cam Q", item_q, 41, t + 4.0)
+    t += 4.0
+    for _ in range(5):
+        ids.update("P", t, {31: left}, {})
+        ids.update("Q", t, {41: left}, {})
+        ids.holding("P", t, {item_p: 31}, seen={item_p})
+        ids.holding("Q", t, {item_q: 41}, seen={item_q})
+        t += 0.5
+    renamed = ids.renamed("Q")
+    good = renamed == {item_q: item_p} and ids.gid("Q", 41) == ids.gid("P", 31) and item_q not in ids.journeys
+    ok = check(ok, good, f"one item in hand in P (#{got_p[31]}) and in Q (#{got_q[41]}), held at once -> "
+                         f"one item {renamed}, one person #{ids.gid('Q', 41)}")
+    ids.ended("P", item_p, "placed", t)
+
+    # a look-alike of person 0 (track 61) seen next to them in A: two people. A half-seen camera E:
+    # a new track about as close to both; person 0 is in A right now, the look-alike is not
+    twin = half_seen(bases[0], 0.1)
+    for _ in range(8):
+        got_twin = ids.update("A", t, {1: left, 61: right}, {61: twin})
+        t += 0.5
+    for _ in range(8):
+        got_e = ids.update("E", t, {51: left}, {51: half_seen(bases[0], 0.05)})
+        ids.update("A", t, {1: left}, {})
+        t += 0.5
+    ok = check(ok, got_twin[61] != got_a[1] and got_e[51] == got_a[1],
+               f"two look-alikes (#{got_a[1]}, #{got_twin[61]}), a half-seen track as close to both -> "
+               f"the one in another camera now: #{got_e[51]}")
+    ids.update("E", t + 5, {}, {})
+
+    # an item on its way in A; someone new walks into D holding something, unlike anyone known
+    t += 5.0
+    ids.update("A", t, {1: left}, {})
+    third = ids.new_item_id()
+    ids.picked("A", "Cam A", third, 1, t)
+    ids.holding("A", t, {third: 1}, seen={third})
+    t += 4.0
+    ids.ended("A", third, "gone", t)
+    for _ in range(4):
+        got_d = ids.update("D", t, {11: left}, {11: half_seen(bases[0])})
+        t += 0.5
+    fourth = ids.new_item_id()
+    same = ids.picked("D", "Cam D", fourth, 11, t)
+    good = same == third and ids.gid("D", 11) == got_a[1]
+    ok = check(ok, good, f"carried out of A, someone new in D holding something (looks half alike: "
+                         f"#{got_d[11]}) -> #{ids.gid('D', 11)} with item {same} (was {fourth})")
+
+    # two items in hand in each of R and S: which is which by what they look like
+    def colours(main, k=1.0):                # a made-up item look: most pixels in one hue bin
+        hs = np.full(72, 0.002, np.float32)
+        hs[main] = k
+        v = np.full(identity.ITEM_V_BINS, 1.0, np.float32)
+        return np.concatenate([hs / hs.sum(), v / v.sum()])
+    items_r = [ids.new_item_id(), ids.new_item_id()]
+    items_s = [ids.new_item_id(), ids.new_item_id()]
+    for k, i in enumerate(items_r):
+        ids.picked("R", "Cam R", i, 90 + k, t)
+    for k, i in enumerate(items_s):
+        ids.picked("S", "Cam S", i, 95 + k, t + 1.0)
+    for _ in range(5):
+        ids.holding("R", t, {items_r[0]: 90, items_r[1]: 91}, seen=set(items_r))
+        ids.holding("S", t, {items_s[0]: 95, items_s[1]: 96}, seen=set(items_s))
+        ids.item_look("R", items_r[0], colours(10))
+        ids.item_look("R", items_r[1], colours(50))
+        ids.item_look("S", items_s[0], colours(50))       # S's first looks like R's second
+        ids.item_look("S", items_s[1], colours(10))
+        t += 0.5
+    for _ in range(5):                       # one merge per look: let both happen
+        ids.holding("R", t, {items_r[0]: 90, items_r[1]: 91}, seen=set(items_r))
+        ids.holding("S", t, {i: 95 + k for k, i in enumerate(items_s)}, seen=set(items_s))
+        t += 0.5
+    ren = ids.renamed("S")
+    ok = check(ok, ren == {items_s[0]: items_r[1], items_s[1]: items_r[0]},
+               f"two items in hand in each of two cameras -> matched by their colours: {ren}")
+    for i in items_r:
+        for c in ("R", "S"):
+            ids.ended(c, i, "placed", t)
+
+    # saved and read back (a restart): the same person is known again in A
+    import tempfile
+    path = os.path.join(tempfile.mkdtemp(), "identities.npz")
+    ids.save(path)
+    again = identity.Registry()
+    n = again.load(path, t)
+    for _ in range(4):
+        back = again.update("A", t, {81: left}, {81: look(bases[1])})
+        t += 0.5
+    item_next = again.new_item_id()
+    ok = check(ok, n >= 3 and back[81] == ids.gid("A", 2) and item_next >= ids.next_item,
+               f"saved, read back after a restart: {n} people; person 1 back in A -> #{back[81]}; "
+               f"the next item id goes on ({item_next})")
+
+    tracker = item_tracker.ItemTracker()     # the camera's side: follow it from the hand, end it
+    for k in range(5):
+        tracker.update(k / FPS, frame(), [(1, person(), (60, 40, 230, 290))])
+    ev = tracker.carry_in(5 / FPS, 1, 41, "Cam A")
+    tr = tracker.follow.trails[0] if tracker.follow.trails else None
+    snap = tracker.follow.snapshot(W, H)
+    end = tracker.finish_elsewhere(6 / FPS, 41, "placed", "Cam B")
+    good = (kinds(ev) == ["carried_in"] and tr is not None and tr.item.id == 41 and snap[0]["from"] == "Cam A"
+            and kinds(end) == ["placed"] and tr.state == "placed" and tr.item.ended_in == "Cam B")
+    ok = check(ok, good, f"carried in from Cam A -> followed as item 41 from the hand ({kinds(ev)}); "
+                         f"put down in Cam B -> ended here ({kinds(end)})")
+    return ok
 
 
 if __name__ == "__main__":

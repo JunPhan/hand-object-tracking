@@ -3,12 +3,13 @@ item_tracker.py — what each person picked up, and where it went.
 
 Per person (one camera's track id):
 
-    a pick (action_model's VideoMAE, or hand_model's Hands23 seeing an
-    object held)                -> an item, followed from there (follow)
+    a pick (hand_model's Hands23 seeing an object held)
+                                -> an item, followed from there (follow)
     held                        -> its way: the held object's place (Hands23),
                                    else its box (item_models), else the hand
-    put down                    -> "placed" there (VideoMAE, Hands23, or the
-                                   hand standing still where something new lies)
+    put down                    -> "placed" there (Hands23 sees the hand empty,
+                                   the item's box rests, or the hand stood still
+                                   where something new lies)
     out of the picture holding it -> "carried out"
 
 A track id lost and found again moments later, dressed the same, is the same
@@ -30,15 +31,6 @@ STALE_S = 3.0
 REJOIN_S = 3.0          # a new track id this soon after one was lost ...
 REJOIN_DIST = 0.6       # ... and this close (box heights) is the same person: the items carry over
 REJOIN_COLOR = 14.0     # ... and dressed alike (median Lab distance of the clothes, both ways)
-PUT_ONLY_BACK_S = 3.0   # a put-down with no pick seen: the item's way is the hand's last this many s
-SAME_PICK_S = 3.0       # the action model and the hand model reporting a pick of one person this close
-                        # in time: one item
-HELD_END_S = 1.0        # a put-down by the action model ends the way at the hand model's last place
-                        # for the item, when it is this recent
-PUT_DONE_S = 4.0        # a put-down by the action model this soon after the hand model put an item
-                        # of the same person down: that one, not an unseen item
-SAME_HAND_GAP_S = 1.5   # a pick this long after the same hand's last one, with no put-down seen
-                        # between and no item box in that hand, ends the earlier item there
 
 
 @dataclass
@@ -48,12 +40,15 @@ class Item:
     hand: str
     t_pick: float
     point: tuple
-    certain: bool                 # a model saw the pick (else: inferred from a put-down)
+    certain: bool                 # a model saw the pick
     look: object = None           # Palette of the item, when known (follow checks a put-down spot by it)
     status: str = "taken"         # taken | placed | gone
-    evidence: list = field(default_factory=list)   # what saw it: action, hands23, put only
+    evidence: list = field(default_factory=list)   # what saw it: hands23, carried in
     held_side: str | None = None  # the hand that holds it now, when known
     via_hands: bool = False       # the hand model (Hands23) sees it held: its way and put-down come from there
+    came_from: str | None = None  # carried into this picture from that camera (identity.Registry)
+    t_carry: float | None = None  # ... at this time
+    ended_in: str | None = None   # its way ended in that camera (put down there, or carried on)
 
     @property
     def open(self):
@@ -78,16 +73,13 @@ class Person:
 
 
 class ItemTracker:
-    def __init__(self, follow_params=None, vision=None, actions=None, hands=None):
+    def __init__(self, follow_params=None, vision=None, hands=None, item_ids=None):
         """vision: item_models.Vision, to see the items themselves (None: the hand stands for them).
-        actions: action_model.ActionWatch: a video model says when a hand picks
-        something up and puts it down.
-        hands: hand_model.HandsFeed: a hand model (Hands23) says which hand holds
-        an object and where that object is; with it, an item's way is the held
-        object's place and its put-down is where the hand let it go. The action
-        model still catches what it does not see (a hand behind the body).
-        With neither, nothing is ever picked up: pose only."""
-        self.actions = actions
+        hands: hand_model.HandsFeed: the hand model (Hands23) says which hand
+        holds an object and where that object is: a pick, the item's way, and
+        where the hand let it go. Without it, nothing is ever picked up: pose only.
+        item_ids: () -> a new item id (the server's identity.Registry: unique
+        across cameras); by default 1, 2, 3... for this tracker."""
         self.hands = hands
         self.ms = {}                # ms per stage of update() since the last look (--debug-timing)
         self.hold = None
@@ -99,6 +91,7 @@ class ItemTracker:
         self.people = {}
         self.alias = {}         # lost track id -> the id the person goes by now
         self.next_item = 1
+        self.item_ids = item_ids
         self.events = []        # every event so far (dicts)
         self.blind = None       # uint8 mask of pixels the camera does not see (warp borders), or None
 
@@ -143,13 +136,7 @@ class ItemTracker:
                 self._sample_self(person, kp, img_lab)
         lap("people")
 
-        # 2. the video model: a hand picked something up, or put it down
-        if self.actions is not None:
-            for ev in self.actions.update(t, img_bgr, people):
-                out += self._action_event(t, ev)
-        lap("videomae")
-
-        # 3. the hand model: an object held in a hand, where it is, when it is let go
+        # 2. the hand model: an object held in a hand, where it is, when it is let go
         if self.hands is not None:
             full = img_full if img_full is not None else img_bgr
             if people:                   # nobody there: the GPU has better things to do
@@ -162,7 +149,7 @@ class ItemTracker:
                 out += self._hold_event(t, ev)
         lap("hands23")
 
-        # 4. items on the move: the hand that holds each, and where it is put down
+        # 3. items on the move: the hand that holds each, and where it is put down
         seen = {id(self.people[tid]): (kp, bodies[tid].torso if bodies[tid].ok else 40.0, self.people[tid])
                 for tid, kp, _ in people}
         for tr, how, point in self.follow.update(t, img_lab, covered, seen, img_bgr, img_full):
@@ -183,7 +170,7 @@ class ItemTracker:
             out.append(self._event(t, "handover", tr.person, item=tr.item.id, was=int(old.tid)))
         lap("follow")
 
-        # 5. people who left
+        # 4. people who left
         for person in list(self.people.values()):
             if t - person.last_seen > STALE_S:
                 self.follow.person_left(t, person)
@@ -273,38 +260,6 @@ class ItemTracker:
         if len(px):
             person.self_look.append(px)
 
-    def _action_event(self, t, ev):
-        """A pick or put-down the video model saw (action_model) -> events."""
-        person = self._person_of(ev["tid"])
-        if person is None:
-            return []
-        side, pt = ev["side"], ev["point"]
-        info = dict(hand=side, point=[round(pt[0], 1), round(pt[1], 1)], score=ev["score"],
-                    label=ev["label"], at=round(ev["t"], 2))
-        if ev["kind"] == "pick":
-            if any(it.via_hands and abs(it.t_pick - ev["t"]) <= SAME_PICK_S for it in person.open_items()):
-                return []                # the hand model saw this pick: that item, already followed
-            out = self._put_unseen_put(t, person, ev)
-            it = Item(self.next_item, person.tid, side, ev["t"], tuple(pt), True, evidence=["action"])
-            self.next_item += 1
-            person.items.append(it)
-            self.follow.start(t, person, it, ev["t"] - 0.5, person.torso)
-            return out + [self._event(t, "pick", person, item=it.id, **info)]
-        # put down: what this hand holds (else anything this person holds), the newest
-        held = [it for it in person.open_items()
-                if (tr := self.follow.trail_of(it)) is not None and tr.active]
-        same = [it for it in held if (it.held_side or it.hand) == side] or held
-        if not same:
-            return self._put_unseen_pick(t, person, ev, info)
-        it = max(same, key=lambda i: i.t_pick)
-        it.status = "placed"
-        tr = self.follow.trail_of(it)
-        if tr.held_recent(ev["t"] + HELD_END_S, HELD_END_S * 2):
-            pt = tr.held[1:3]            # the object's own place, not the hand's
-            info["point"] = [round(pt[0], 1), round(pt[1], 1)]
-        self.follow.finish(t, it, "placed", pt)
-        return [self._event(t, "placed", person, item=it.id, **info)]
-
     def _hold_event(self, t, ev):
         """The hand model (hand_model.HoldWatch): a person started holding an
         object (pick), holds it at a place (hold), let it go (put) -> events."""
@@ -315,18 +270,20 @@ class ItemTracker:
         followed = [it for it in person.open_items()
                     if it.via_hands and (tr := self.follow.trail_of(it)) is not None and tr.active]
         if ev["kind"] == "pick":
-            # the action model may have seen this pick already: the same item
-            twin = [it for it in person.open_items() if not it.via_hands and abs(it.t_pick - ev["t"]) <= SAME_PICK_S
+            # an item carried in from another camera, seen in the hand now: that item
+            twin = [it for it in person.open_items()
+                    if not it.via_hands and it.came_from is not None
                     and (tr := self.follow.trail_of(it)) is not None and tr.active]
             if twin:
                 it = max(twin, key=lambda i: i.t_pick)
                 it.via_hands = True
                 it.evidence.append("hands23")
+                if it.came_from is not None and ev["side"]:
+                    it.hand = it.held_side = ev["side"]   # now the hand holding it is known
                 self.follow.held_at(it, ev["t"], pt, ev["box"])
                 return []
-            it = Item(self.next_item, person.tid, ev["side"] or "right", ev["t"], tuple(pt), True,
+            it = Item(self._new_id(), person.tid, ev["side"] or "right", ev["t"], tuple(pt), True,
                       evidence=["hands23"], via_hands=True)
-            self.next_item += 1
             person.items.append(it)
             self.follow.start(t, person, it, float("inf"), person.torso)    # the way: the object's places only
             self.follow.held_at(it, ev["t"], pt, ev["box"])
@@ -349,53 +306,6 @@ class ItemTracker:
         return [self._event(t, "placed", person, item=it.id, point=[round(pt[0], 1), round(pt[1], 1)],
                             at=round(ev["t"], 2), by="hands23")]
 
-    def _put_unseen_put(self, t, person, ev):
-        """A pick by a hand that still holds an earlier item the item models do
-        not see in it: the model missed that put-down. The earlier item ends
-        where the hand was just before this pick, instead of following the hand
-        (and drawing its every move) until the person leaves."""
-        side, t_put = ev["side"], ev["t"] - 0.5
-        out = []
-        for it in person.open_items():
-            tr = self.follow.trail_of(it)
-            if (tr is None or not tr.active or (it.held_side or it.hand) != side or tr.box is not None
-                    or tr.held_recent(t, 1.0) or it.t_pick > t_put - SAME_HAND_GAP_S):
-                continue
-            before = [p for p in tr.path if p[0] <= t_put]
-            if not before:
-                continue
-            tr.path = before
-            it.status = "placed"
-            self.follow.finish(t, it, "placed", before[-1][1:])
-            out.append(self._event(t, "placed", person, item=it.id, hand=side, inferred=True,
-                                   point=[round(before[-1][1], 1), round(before[-1][2], 1)],
-                                   at=round(before[-1][0], 2)))
-        return out
-
-    def _put_unseen_pick(self, t, person, ev, info):
-        """A put-down by a hand that was not seen picking anything up (the model
-        missed the pick): the item came with that hand, so its way is where the
-        hand went in the seconds before, back to the person's last event."""
-        side = ev["side"]
-        for it in person.items:
-            tr = self.follow.trail_of(it)
-            if it.via_hands and tr is not None and tr.t_end is not None and t - tr.t_end <= PUT_DONE_S:
-                return []                # the hand model already put that one down
-        last = max([i.t_pick for i in person.items] + [-1e9])
-        t_from = max(ev["t"] - PUT_ONLY_BACK_S, last + 0.5)
-        tips = [(tt, x, y) for tt, x, y in person.tips.get(side, ()) if t_from <= tt <= ev["t"]]
-        if len(tips) < 3:
-            return [self._event(t, "put_nothing", person, **info)]
-        it = Item(self.next_item, person.tid, side, tips[0][0], (tips[0][1], tips[0][2]), False,
-                  evidence=["action", "put only"])
-        self.next_item += 1
-        person.items.append(it)
-        self.follow.start(t, person, it, t_from, person.torso)
-        it.status = "placed"
-        self.follow.finish(t, it, "placed", ev["point"])
-        return [self._event(t, "pick?", person, item=it.id, hand=side, inferred=True, at=round(tips[0][0], 2)),
-                self._event(t, "placed", person, item=it.id, **info)]
-
     def _follow_end(self, t, tr, how):
         """A followed item reached the end of its way: put down, or out of the picture."""
         it = tr.item
@@ -408,6 +318,96 @@ class ItemTracker:
                                 pickT=round(it.t_pick, 2), points=n)]
         it.status = "gone"
         return [self._event(t, "carried_out", person, item=it.id, pickT=round(it.t_pick, 2), points=n)]
+
+    # ------------------------------------------------------------------ across cameras
+    def _new_id(self):
+        if self.item_ids is not None:
+            return self.item_ids()
+        self.next_item += 1
+        return self.next_item - 1
+
+    def _item(self, item_id):
+        for p in self.people.values():
+            for it in p.items:
+                if it.id == item_id:
+                    return it, p
+        for tr in self.follow.trails:
+            if tr.item.id == item_id:
+                return tr.item, tr.person
+        return None, None
+
+    def carry_in(self, t, tid, item_id, came_from):
+        """Person `tid` holds item `item_id`, picked up where another camera
+        saw it (identity.Registry): follow it here too, from their hand. Which
+        hand is not known until the hand model sees it held: the one held lower
+        and farther out (a hand that holds something is rarely at rest)."""
+        person = self.people.get(tid)
+        if person is None:
+            return []
+        tips = {side: person.tips[side][-1] for side in ("left", "right")
+                if person.tips.get(side) and t - person.tips[side][-1][0] < 0.5}
+        if not tips:
+            return []                    # no hand in view: try again next frame
+        side = max(tips, key=lambda s: tips[s][2]) if len(tips) == 2 else next(iter(tips))
+        _, x, y = tips[side]
+        back = next((tr for tr in self.follow.trails if tr.item.id == item_id and tr.state == "gone"), None)
+        if back is not None:             # carried out of this picture and back in: the same way goes on
+            it = back.item
+            for p in self.people.values():
+                if it in p.items and p is not person:
+                    p.items.remove(it)
+            it.status, it.tid = "taken", person.tid
+            if it not in person.items:
+                person.items.append(it)
+            self.follow.reopen(t, back, person, side, (x, y))
+            return [self._event(t, "carried_in", person, item=it.id, back=True,
+                                point=[round(x, 1), round(y, 1)])]
+        it = Item(item_id, person.tid, side, t, (x, y), True, evidence=["carried in"],
+                  came_from=came_from, t_carry=t)
+        person.items.append(it)
+        self.follow.start(t, person, it, t, person.torso)
+        return [self._event(t, "carried_in", person, item=it.id, fromCamera=came_from,
+                            point=[round(x, 1), round(y, 1)])]
+
+    def retract(self, item_id):
+        """An item carried in that this camera never found: gone from here, no event."""
+        it, person = self._item(item_id)
+        if it is None:
+            return
+        tr = self.follow.trail_of(it)
+        if tr is not None:
+            self.follow.trails.remove(tr)
+        if person is not None and it in person.items:
+            person.items.remove(it)
+
+    def renumber(self, old_id, new_id):
+        """Another camera saw this pick too: the item goes by that camera's id.
+        An item already carried in under that id here is this one twice: dropped."""
+        it, _ = self._item(old_id)
+        if it is None:
+            return
+        twin, holder = self._item(new_id)
+        if twin is not None and twin is not it:
+            tr = self.follow.trail_of(twin)
+            if tr is not None:
+                self.follow.trails.remove(tr)
+            if twin in holder.items:
+                holder.items.remove(twin)
+        it.id = new_id
+        for ev in self.events:
+            if ev.get("item") == old_id:
+                ev["item"] = new_id
+
+    def finish_elsewhere(self, t, item_id, state, camera):
+        """Its journey ended in another camera (put down there): the way ends
+        here too, where it was last."""
+        it, person = self._item(item_id)
+        tr = self.follow.trail_of(it) if it is not None else None
+        if tr is None or not tr.active:
+            return []
+        it.status, it.ended_in = state, camera
+        self.follow.finish(t, it, state, tr.path[-1][1:] if tr.path else None)
+        return [self._event(t, state, person, item=it.id, inCamera=camera)]
 
     # ------------------------------------------------------------------
     def summary(self, person):

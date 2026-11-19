@@ -52,13 +52,15 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
         const [sx, sy] = it.path[0] ?? [0, 0];
         const now = it.path[it.path.length - 1];
         const name = `item ${it.id}`; // the detector's guess at what it is stays in the tooltip: often wrong
-        // still in hand: who holds it, and how sure the server is that it is an item at all
-        const holding = `${name} · #${it.trackId}${it.certain ? '' : ' · unsure'}`;
+        // still in hand: who holds it, where it came from, and how sure the server is that it is an item at all
+        const who = it.trackId !== null ? `#${it.trackId}` : '#…';
+        const holding = `${name} · ${who}${it.from ? ` · from ${it.from}` : ''}${it.certain ? '' : ' · unsure'}`;
+        const ended = it.endedIn ? `${ENDED[it.state as Exclude<ItemState, 'held'>]} (${it.endedIn})` : null;
         return (
           <div key={it.id}>
             {it.path.length > 0 && (
               <span
-                title={`Item ${it.id} was taken from here`}
+                title={it.from ? `Item ${it.id} came into this picture here, from ${it.from}` : `Item ${it.id} was taken from here`}
                 className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
                 style={{ left: `${sx * 100}%`, top: `${sy * 100}%` }}
               >
@@ -69,7 +71,7 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
                 </svg>
                 {it.state === 'held' && (
                   <span className="absolute left-4 top-1/2 -translate-y-1/2 whitespace-nowrap bg-alarm px-1 text-[10px] font-bold text-black">
-                    {`${name} taken`}
+                    {it.from ? `${name} came in here` : `${name} taken`}
                   </span>
                 )}
               </span>
@@ -117,12 +119,12 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
                 )}
                 {/* the server drops a long-ended item's way: then only its number, the rest on hover */}
                 <span
-                  title={`${name} · ${ENDED[it.state]}`}
+                  title={`${name} · ${ended ?? ENDED[it.state]}`}
                   className={`absolute left-4 top-1/2 -translate-y-1/2 whitespace-nowrap px-1 text-[10px] font-bold text-black ${
                     it.state === 'placed' ? 'bg-placed' : 'bg-ink'
                   }`}
                 >
-                  {it.path.length > 0 ? `${name} · ${ENDED[it.state]}` : `${it.id}`}
+                  {it.path.length > 0 ? `${name} · ${ended ?? ENDED[it.state]}` : `${it.id}`}
                 </span>
               </div>
             )}

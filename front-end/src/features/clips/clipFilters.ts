@@ -53,9 +53,19 @@ function periodStart(period: PeriodFilter, now: number): number {
   return now - (period === '7d' ? 7 : 30) * DAY_MS;
 }
 
+// Every camera a clip shows: a journey clip shows several.
+export function clipCameraKeys(clip: Clip): string[] {
+  return clip.cameraIds?.length ? clip.cameraIds : [clipCameraKey(clip)];
+}
+
+// Does the clip show this camera (a journey clip: at any point)?
+export function clipShowsCamera(clip: Clip, cameraId: string): boolean {
+  return clip.cameraId === cameraId || (clip.cameraIds?.includes(cameraId) ?? false);
+}
+
 export function matchesFilters(clip: Clip, filters: ClipFilters, now: number): boolean {
   return (
-    (filters.camera === 'all' || clipCameraKey(clip) === filters.camera) &&
+    (filters.camera === 'all' || clipCameraKeys(clip).includes(filters.camera)) &&
     (filters.review === 'all' || clip.review === filters.review) &&
     clip.startedAt >= periodStart(filters.period, now)
   );
@@ -65,10 +75,12 @@ export function matchesFilters(clip: Clip, filters: ClipFilters, now: number): b
 export function cameraOptions(clips: Clip[], cameras: Camera[]): { key: string; label: string }[] {
   const options = new Map<string, string>();
   for (const clip of clips) {
-    const key = clipCameraKey(clip);
-    if (options.has(key)) continue;
-    const camera = clip.cameraId ? cameras.find((c) => c.id === clip.cameraId) : undefined;
-    options.set(key, camera ? camera.name : `${clip.cameraName}${clip.cameraId ? ' (removed)' : ''}`);
+    for (const key of clipCameraKeys(clip)) {
+      if (options.has(key)) continue;
+      const camera = cameras.find((c) => c.id === key);
+      const saved = clip.parts?.find((p) => p.cameraId === key)?.cameraName ?? clip.cameraName;
+      options.set(key, camera ? camera.name : `${saved}${key.startsWith('name:') ? '' : ' (removed)'}`);
+    }
   }
   return [...options].map(([key, label]) => ({ key, label })).sort((a, b) => a.label.localeCompare(b.label));
 }

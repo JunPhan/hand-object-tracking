@@ -127,7 +127,8 @@ export function ClipDetail({ clip, camera, canReview, canDelete, getBlob, onRevi
       <div className="space-y-4 p-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="text-[12px] text-ink">
-            <span className="text-ink">{clip.label}</span> · {camera?.name ?? clip.cameraName}
+            <span className="text-ink">{clip.label}</span> ·{' '}
+            {clip.parts?.length ? clip.parts.map((p) => p.cameraName).join(' → ') : (camera?.name ?? clip.cameraName)}
             {camera?.location ? <span className="text-dim"> · {camera.location}</span> : null}
           </div>
           <span className="text-[10px] uppercase tracking-[0.16em] text-dim">
@@ -138,6 +139,24 @@ export function ClipDetail({ clip, camera, canReview, canDelete, getBlob, onRevi
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1.5 text-[12px]">
           <Row label="Time">{formatClipRange(clip)}</Row>
           <Row label="Length">{formatSeconds(clip.durationMs)}</Row>
+          {clip.parts && clip.parts.length > 1 && (
+            <Row label="Cameras">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {clip.parts.map((p, i) => (
+                  <span key={`${p.cameraId}-${p.offsetMs}`} className="flex items-center gap-1.5">
+                    {i > 0 && <span className="text-dim">→</span>}
+                    <button
+                      type="button"
+                      onClick={() => seekTo(p.offsetMs)}
+                      className="border border-line px-1.5 py-0.5 text-[11px] text-ink hover:bg-white/5"
+                    >
+                      {p.cameraName} {formatMark(p.offsetMs)}
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </Row>
+          )}
           {clip.sensorName && (
             <Row label="Sensor">
               {clip.trigger === 'sensor' ? `${clip.sensorName} triggered it` : `${clip.sensorName} also fired`}
@@ -148,7 +167,7 @@ export function ClipDetail({ clip, camera, canReview, canDelete, getBlob, onRevi
               <div className="space-y-1">
                 {clip.items.map((it) => (
                   <div key={it.id} className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-dim">{`Item ${it.id} · #${it.trackId}${it.certain ? '' : ' (unsure)'}`}</span>
+                    <span className="text-dim">{`Item ${it.id} · ${it.trackId !== null ? `#${it.trackId}` : 'person not told'}${it.from ? ` · from ${it.from}` : ''}${it.certain ? '' : ' (unsure)'}`}</span>
                     <button
                       type="button"
                       onClick={() => seekTo(it.pickOffsetMs)}

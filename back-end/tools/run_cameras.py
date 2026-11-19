@@ -1,0 +1,205 @@
+"""
+run_cameras.py — the server's cameras, offline: several recordings of the same
+moments (one per camera) through the server's own code (engine, following,
+identity, clips and the ClipJoiner), to check the ids across cameras and the
+journey clips before trusting them live.
+
+    python tools/record_camera.py "Camera 1" "Camera 2" --seconds 180
+    python tools/run_cameras.py data/recordings/<id1>_<time>.mp4 data/recordings/<id2>_<time>.mp4
+
+The recordings are put on one clock by the start time record_camera.py saved
+next to each (<video>.json), else by the time in the file name
+(<id>_YYYYmmdd_HHMMSS), else they all start together; --offset shifts them
+by hand (seconds, one per video). --split VIDEO cuts one video into two
+overlapping views instead (left and right --split-share of the picture): a
+quick check, though one person seen from one place is not two cameras.
+
+Prints who each camera sees ("#id" the same on every camera, "#?" while being
+decided, with --debug-identity every decision and how close the looks were),
+the item events, and the clips. The clips go to tools/out/cameras_<time>/
+(clips.json, clips/...; real people: tools/out/ is git-ignored), with
+events.csv: every item event (seconds from the start, camera, type, item,
+person), ids as they ended up after every merge, for tools/score.py to
+compare with what really happened. Server options go after "--", e.g.
+-- --no-item-models.
+"""
+
+import argparse
+import asyncio
+import csv
+import json
+import os
+import re
+import sys
+import time
+from collections import deque
+
+import cv2
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BACK_END = os.path.abspath(os.path.join(HERE, ".."))
+sys.path.insert(0, BACK_END)
+import server  # noqa: E402
+from nvr import cameras as cams  # noqa: E402
+from nvr.store import ClipStore  # noqa: E402
+from pose import engine  # noqa: E402
+from tracking import following, identity  # noqa: E402
+
+
+class Hub:
+    """What a CameraWorker needs of the server's Hub: the clip store and the joiner."""
+
+    def __init__(self, out_dir):
+        self.clips = ClipStore(out_dir)
+        self.workers = {}
+        self.joiner = cams.ClipJoiner(self)
+
+    def publish_status(self, *a):
+        pass
+
+    def clip_saved(self, clip):
+        print(f"[clip] {clip['durationMs'] / 1000:.1f}s "
+              + (" → ".join(p["cameraName"] for p in clip["parts"]) if clip.get("parts") else clip["cameraName"])
+              + f": {clip['description']}", flush=True)
+
+
+def worker(hub, cid, name):
+    """A CameraWorker without its camera reader and loop: run() is below."""
+    w = object.__new__(cams.CameraWorker)
+    w.hub, w.camera, w.id = hub, {"id": cid, "name": name, "url": ""}, cid
+    w.session = engine.Session(f"cam-{cid}")
+    w.ring, w.clip, w.last_clip_end, w.finishing = deque(), None, 0.0, set()
+    w.status = {"state": "live", "error": None, "fps": 0.0, "width": None, "height": None,
+                "recording": False, "lastFrameAt": None}
+    hub.workers[cid] = w
+    return w
+
+
+class Video:
+    """One camera's recording, read on the shared clock."""
+
+    def __init__(self, path, start, crop=None):
+        self.cap = cv2.VideoCapture(path)
+        if not self.cap.isOpened():
+            raise SystemExit(f"cannot open {path}")
+        self.start, self.crop = start, crop
+        self.frame, self.t, self.done = None, None, False
+
+    def at(self, t):
+        """The newest frame at clock time t (None before the video starts or after it ends)."""
+        while not self.done and (self.t is None or self.t < t):
+            ok, frame = self.cap.read()
+            if not ok:
+                self.done, self.frame = True, None
+                break
+            self.t = self.start + self.cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+            self.frame = frame
+        if self.frame is None or self.t is None or self.t > t + 0.5:
+            return None
+        if self.crop is not None:
+            w = self.frame.shape[1]
+            return self.frame[:, int(w * self.crop[0]):int(w * self.crop[1])]
+        return self.frame
+
+
+def start_of(path):
+    """When a recording started (epoch s): its .json from record_camera.py, else its file name."""
+    side = os.path.splitext(path)[0] + ".json"
+    if os.path.isfile(side):
+        with open(side, encoding="utf-8") as f:
+            return float(json.load(f)["startedAt"])
+    m = re.search(r"(\d{8}_\d{6})", os.path.basename(path))
+    if m:
+        return time.mktime(time.strptime(m.group(1), "%Y%m%d_%H%M%S"))
+    return None
+
+
+async def run(a, videos, names):
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    out_dir = os.path.join(a.out, f"cameras_{stamp}")
+    hub = Hub(out_dir)
+    workers = [worker(hub, f"cam{k + 1}", name) for k, name in enumerate(names)]
+    t0 = min(v.start for v in videos) + a.skip
+    t_end = t0 + a.seconds if a.seconds else None
+    step, t, seen = 1.0 / engine.cfg.camera_fps, t0, {}
+    events = []
+    while not all(v.done for v in videos) and (t_end is None or t < t_end):
+        for w, v in zip(workers, videos):
+            frame = v.at(t)
+            if frame is None:
+                continue
+            out = await asyncio.wrap_future(engine.engine.submit(w.session, t, frame))
+            if out is None:
+                continue
+            if following.enabled():
+                await asyncio.to_thread(following.apply, w.session, t, frame, out, w.camera)
+            jpeg = cams.display_jpeg(frame)
+            w.ring.append((t, jpeg, out.get("items") or []))
+            while w.ring and w.ring[0][0] < t - cams.RING_KEEP_S:
+                w.ring.popleft()
+            w._track_clip(t, jpeg, out)
+            events += [{**ev, "camera": w.camera["name"]} for ev in out.get("events") or ()]
+            who = sorted(f"#{b['trackId']}" if b["trackId"] is not None else "#?" for b in out["boxes"])
+            if seen.get(w.id) != who:
+                seen[w.id] = who
+                print(f"{t - t0:7.1f}s {w.camera['name']}: {' '.join(who) or '-'}", flush=True)
+        await asyncio.sleep(0)            # the joiner's tick
+        t += step
+    for w in workers:
+        if w.clip:
+            w._finish_clip()
+    await hub.joiner.flush()
+    ids = identity.shared()
+    with open(os.path.join(out_dir, "events.csv"), "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(["time_s", "camera", "type", "item", "person", "x", "y"])
+        for ev in events:
+            person = ids.final_person(ev["person"]) if ev["person"] is not None else None
+            w.writerow([round(ev["t"] - t0, 2), ev["camera"], ev["type"], ids.final_item(ev["item"]),
+                        "" if person is None else person, "" if ev["x"] is None else ev["x"],
+                        "" if ev["y"] is None else ev["y"]])
+    print(f"clips and events.csv: {out_dir}")
+
+
+def main():
+    argv = sys.argv[1:]
+    extra = argv[argv.index("--") + 1:] if "--" in argv else []
+    argv = argv[:argv.index("--")] if "--" in argv else argv
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("videos", nargs="*", help="one recording per camera")
+    ap.add_argument("--split", help="one video cut into two overlapping views instead")
+    ap.add_argument("--split-share", type=float, default=0.65, help="share of the width each view gets")
+    ap.add_argument("--offset", type=float, nargs="*", help="seconds added to each video's start")
+    ap.add_argument("--names", nargs="*", help="camera names (default Cam 1, Cam 2, ...)")
+    ap.add_argument("--skip", type=float, default=0, help="start this many seconds into the shared clock")
+    ap.add_argument("--seconds", type=float, default=None, help="stop after this many seconds")
+    ap.add_argument("--debug-identity", action="store_true", help="print every id decision")
+    ap.add_argument("--out", default=os.path.join(HERE, "out"))
+    a = ap.parse_args(argv)
+    if a.split:
+        s = a.split_share
+        videos = [Video(a.split, 0.0, (0.0, s)), Video(a.split, 0.0, (1 - s, 1.0))]
+    elif a.videos:
+        starts = [start_of(p) for p in a.videos]
+        if any(s is None for s in starts):
+            print("a recording has no start time: all start together (use --offset)")
+            starts = [0.0] * len(a.videos)
+        videos = [Video(p, s) for p, s in zip(a.videos, starts)]
+    else:
+        ap.error("give the recordings, or --split VIDEO")
+    for v, off in zip(videos, a.offset or []):
+        v.start += off
+    names = a.names or [f"Cam {k + 1}" for k in range(len(videos))]
+    for v, name in zip(videos, names):
+        print(f"{name}: starts at +{v.start - min(x.start for x in videos):.1f}s")
+
+    cfg = server.parse_args(extra)
+    cfg.data_dir = a.out
+    server.load_models(cfg)
+    if a.debug_identity:
+        identity.shared().p.debug = True
+    asyncio.run(run(a, videos, names))
+
+
+if __name__ == "__main__":
+    main()

@@ -21,13 +21,13 @@ export function PeopleOverlay({ boxes, skeleton = true }: { boxes?: DetectionBox
           preserveAspectRatio="none"
           className="pointer-events-none absolute inset-0 h-full w-full"
         >
-          {boxes.map((box) =>
+          {boxes.map((box, i) =>
             COCO17_EDGES.map(([a, b]) => {
               const kp = box.keypoints;
               if (kp[a][2] <= KEYPOINT_CONF || kp[b][2] <= KEYPOINT_CONF) return null;
               return (
                 <line
-                  key={`${box.trackId}-${a}-${b}`}
+                  key={`${box.trackId ?? `p${i}`}-${a}-${b}`}
                   x1={kp[a][0]}
                   y1={kp[a][1]}
                   x2={kp[b][0]}
@@ -41,9 +41,9 @@ export function PeopleOverlay({ boxes, skeleton = true }: { boxes?: DetectionBox
           )}
         </svg>
       )}
-      {boxes.map((box) => (
+      {boxes.map((box, i) => (
         <div
-          key={box.trackId}
+          key={box.trackId ?? `p${i}`}
           className="pointer-events-none absolute border-2 border-ink"
           style={{
             left: `${box.x1 * 100}%`,
@@ -53,7 +53,7 @@ export function PeopleOverlay({ boxes, skeleton = true }: { boxes?: DetectionBox
           }}
         >
           <span className="absolute -top-5 left-0 whitespace-nowrap bg-ink px-1 text-[10px] font-bold text-black">
-            #{box.trackId}
+            {box.trackId !== null ? `#${box.trackId}` : '#…'}
           </span>
           {skeleton &&
             box.keypoints.map(([x, y, c], k) =>

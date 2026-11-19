@@ -4,35 +4,33 @@ item_models.py — models that see the item itself, for follow.
 follow alone puts the item at the tip of the hand that took it. With
 these models the item gets its own box, and the path is the item's:
 
-    1. hand holds an item, where is it?   the pick (action_model / hand_model)
-       says WHEN; when the hand model gives no box, YOLOE (prompt-free, Wang
-       et al. 2025, 4585 classes, no training, no text encoder) finds object
-       boxes and masks in a crop around the hand; the one nearest the hand
-       tip, item-sized (and in the item's colours when known), is the item,
-       and its own mask gives the tight box
-    2. refine the box                     SAM 2.1 tiny (Ravi et al. 2024),
-       only when YOLOE's mask is missing or implausible, and when an item is
-       put down (there is no YOLOE detection then, only the tracked box)
-    3. follow it frame by frame           VitTrack (OpenCV zoo, 2023): a
+    1. hand holds an item, where is it?   the hand model (hand_model,
+       Hands23) says WHEN and gives the object's box; when it gives none,
+       YOLOE (prompt-free, Wang et al. 2025, 4585 classes, no training, no
+       text encoder) finds object boxes and masks in a crop around the hand;
+       the one nearest the hand tip, item-sized (and in the item's colours
+       when known), is the item, and its own mask gives the tight box
+    2. follow it frame by frame           VitTrack (OpenCV zoo, 2023): a
        ~0.7 MB ONNX tracker, ~5 ms per frame on the CPU, with a confidence
-       score; a box that wanders from the hand while moving is dropped
-    4. put down and lying still           follow: the box stops, the
+       score, started again on every box the hand model gives (follow); a box
+       that wanders from the hand while moving is dropped
+    3. put down and lying still           follow: the box stops, the
        hand leaves it, and the pixels there are "static foreground" of a
        dual background (Porikli et al. 2008: different from a slow
-       background, already part of a fast one); SAM gives where it lies
+       background, already part of a fast one)
 
 Resolution: the tracker works on a small copy of the frame (following: 640 px
-wide), where a bottle in a hand is a few dozen pixels. find() and segment()
-take the full frame too (`full=`) and crop THAT, so YOLOE and SAM see the
-item at the camera's resolution; boxes come back in the small frame's
+wide), where a bottle in a hand is a few dozen pixels. find() takes the
+full frame too (`full=`) and crops THAT, so YOLOE sees the item at the
+camera's resolution; boxes come back in the small frame's
 coordinates. VitTrack stays on the small frame (it runs every frame, on
 the CPU).
 
-SAM costs ~150 ms on a laptop RTX 4050, so it runs only when needed, never
-per frame. Every part is optional: a model that cannot be loaded is reported
-once and follow falls back to the hand.
+Every part is optional: a model that cannot be loaded is reported once and
+follow falls back to the hand. (SAM 2.1 tightened boxes here until 2026-11-19;
+YOLOE-seg's own masks did as well on the lab video, so it was removed.)
 
-Weights live in back-end/model/ (ultralytics downloads its two there by name;
+Weights live in back-end/model/ (ultralytics downloads YOLOE there by name;
 the tracker is fetched from the OpenCV zoo and checked against its SHA-256).
 For a demo without internet, fetch them ahead of time:
 
@@ -53,7 +51,6 @@ from tracking import palette as pal
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.abspath(os.path.join(HERE, "..", "model"))
 DETECTOR = "yoloe-11s-seg-pf.pt"
-SEGMENTER = "sam2.1_t.pt"
 TRACKER = "vittrack.onnx"
 TRACKER_URL = ("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
                "object_tracking_vittrack/object_tracking_vittrack_2023sep.onnx")
@@ -119,21 +116,19 @@ def _mask_box(mask, box_area, p):
 
 
 class Vision:
-    """The three models, loaded on first use and shared by every camera.
-    Each ultralytics model has its own lock (a predictor is not thread-safe),
-    so one camera's SAM does not hold up another camera's YOLOE."""
+    """YOLOE and VitTrack, loaded on first use and shared by every camera
+    (YOLOE behind a lock: a predictor is not thread-safe)."""
 
     def __init__(self, model_dir=MODEL_DIR, device="cuda:0", params=None):
         self.dir, self.device = os.path.abspath(model_dir), device
         self.p = params or Params()
         self.load_lock = threading.Lock()
         self.det_lock = threading.Lock()
-        self.sam_lock = threading.Lock()
-        self.det = self.sam = None
+        self.det = None
         self.track_path = None
         self._loaded = False
         self.quantize = 16 if str(device).startswith("cuda") else None
-        self.stats = {"find": 0, "yoloe_mask": 0, "sam": 0}   # how often each path ran
+        self.stats = {"find": 0, "yoloe_mask": 0}   # how often each path ran
 
     # ------------------------------------------------------------------ load
     def _load(self):
@@ -152,15 +147,11 @@ class Vision:
         # that path. (No os.chdir: it would move every other thread of the
         # server, too, while the models load.)
         os.makedirs(self.dir, exist_ok=True)
-        from ultralytics import SAM, YOLOE
+        from ultralytics import YOLOE
         try:
             self.det = YOLOE(os.path.join(self.dir, DETECTOR))
         except Exception as e:  # noqa: BLE001 - a missing model must not stop the tracker
             print(f"[vision] no item detector ({DETECTOR}): {e}")
-        try:
-            self.sam = SAM(os.path.join(self.dir, SEGMENTER))
-        except Exception as e:  # noqa: BLE001
-            print(f"[vision] no segmenter ({SEGMENTER}): {e}")
         path = os.path.join(self.dir, TRACKER)
         try:
             # OpenCV 5's new DNN engine warns "Targets are not supported" on every
@@ -181,23 +172,20 @@ class Vision:
             self.track_path = path
         except Exception as e:  # noqa: BLE001
             print(f"[vision] no tracker ({TRACKER}): {e}")
-        # warm up: the first SAM call costs ~1.3 s (CUDA kernels), not ~150 ms;
-        # pay it here, not on a camera's first put-down
+        # warm up: the first call costs ~1 s (CUDA kernels); pay it here, not on
+        # a camera's first pick
         dummy = np.zeros((128, 128, 3), np.uint8)
         try:
             if self.det is not None:
                 self.det.predict(dummy, verbose=False, quantize=self.quantize, device=self.device)
-            if self.sam is not None:
-                self.sam.predict(dummy, bboxes=[[32, 32, 96, 96]], verbose=False,
-                                 quantize=self.quantize, device=self.device)
         except Exception as e:  # noqa: BLE001
             print(f"[vision] warm-up failed: {e}")
         print(f"[vision] {self.dir}: detector {'on' if self.det else 'off'}, "
-              f"segmenter {'on' if self.sam else 'off'}, tracker {'on' if self.track_path else 'off'}")
+              f"tracker {'on' if self.track_path else 'off'}")
 
     def ready(self):
         self._load()
-        return self.det is not None or self.sam is not None
+        return self.det is not None
 
     # ------------------------------------------------------------------ frames
     @staticmethod
@@ -249,8 +237,7 @@ class Vision:
                 best, best_s, best_i = (box, self.det.names[int(cls)]), s, i
         if best is None:
             return None
-        # YOLOE-seg already segmented it: its mask gives the tight box. SAM only
-        # when that mask is missing or not plausibly the item.
+        # YOLOE-seg segmented it too: its mask gives the tight box (else its box)
         if r.masks is not None and best_i < len(r.masks.data):
             m = r.masks.data[best_i].cpu().numpy() > 0.5
             b = r.boxes.xyxy[best_i].cpu().numpy()
@@ -259,36 +246,7 @@ class Vision:
                 self.stats["yoloe_mask"] += 1
                 (mx0, my0, mx1, my1), _ = got
                 return ((mx0 + x0) / k, (my0 + y0) / k, (mx1 + x0) / k, (my1 + y0) / k), best[1]
-        refined = self.segment(img, best[0], full=full)
-        return (refined[0] if refined else best[0]), best[1]
-
-    def segment(self, img, box, full=None):
-        """SAM 2 from a box -> (tight box xyxy, (cx, cy) of the mask) or None,
-        in `img`'s pixels; SAM looks at `full` when given."""
-        self._load()
-        if self.sam is None:
-            return None
-        k, src = self._source(img, full)
-        h, w = src.shape[:2]
-        sb = [v * k for v in box]                      # the box in src px
-        bw, bh = sb[2] - sb[0], sb[3] - sb[1]
-        pad = max(24, int(max(bw, bh)))
-        x0, y0 = max(0, int(sb[0]) - pad), max(0, int(sb[1]) - pad)
-        x1, y1 = min(w, int(sb[2]) + pad), min(h, int(sb[3]) + pad)
-        local = [sb[0] - x0, sb[1] - y0, sb[2] - x0, sb[3] - y0]
-        self.stats["sam"] += 1
-        with self.sam_lock:
-            r = self.sam.predict(src[y0:y1, x0:x1], bboxes=[local], verbose=False,
-                                 quantize=self.quantize, device=self.device)[0]
-        if r.masks is None or not len(r.masks.data):
-            return None
-        m = r.masks.data[0].cpu().numpy() > 0.5
-        area = int(m.sum())
-        if area < 6 or area > self.p.mask_grow * bw * bh:      # nothing, or the shelf / the person behind it
-            return None
-        ys, xs = np.nonzero(m)
-        tight = ((xs.min() + x0) / k, (ys.min() + y0) / k, (xs.max() + x0 + 1) / k, (ys.max() + y0 + 1) / k)
-        return tuple(float(v) for v in tight), (float((xs.mean() + x0) / k), float((ys.mean() + y0) / k))
+        return best[0], best[1]
 
     # ------------------------------------------------------------------ track
     def tracker(self, img, box):
@@ -336,7 +294,13 @@ def fetch(model_dir=MODEL_DIR):
         YOLO(os.path.join(v.dir, POSE))
     except Exception as e:  # noqa: BLE001
         print(f"[vision] no pose model ({POSE}): {e}")
-    missing = [n for n in (POSE, DETECTOR, SEGMENTER, TRACKER) if not os.path.isfile(os.path.join(v.dir, n))]
+    try:
+        from tracking import reid_model
+        reid_model.fetch(v.dir)
+    except Exception as e:  # noqa: BLE001
+        print(f"[vision] no ReID model ({e})")
+    missing = [n for n in (POSE, DETECTOR, TRACKER, "osnet_ain_x0_25.pt")
+               if not os.path.isfile(os.path.join(v.dir, n))]
     print("[vision] all weights present" if not missing else f"[vision] missing: {', '.join(missing)}")
     return not missing
 

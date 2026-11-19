@@ -1,0 +1,913 @@
+"""
+identity.py — one id per person and one id per item for every camera.
+
+Each camera tracks its people with its own ByteTrack: track ids mean nothing
+to another camera, and a person who turns away or is hidden for a moment comes
+back under a new one. The Registry, shared by all the cameras of a server,
+gives every person one id (gid) whatever camera sees them, and keeps every
+item's journey across cameras:
+
+people
+    a new track waits for a few looks of the ReID model (reid_model: what the
+    person looks like, as a vector), then gets the gid of the person it looks
+    like, among those not in this camera's picture right now (they can be in
+    another camera's: the lab's cameras overlap), or a new gid. The look is
+    compared with what the person looked like in each camera (one mean per
+    camera: light and angle differ between cameras). In the lab two people
+    are only 0.2-0.3 apart, so looks alone are strict; where the person was
+    helps: a track that starts where someone of this camera was lost moments
+    ago (the tracker loses people who crouch, turn or pass behind someone) is
+    them unless they look clearly different. A camera that sees only part of
+    people (a torso over a desk) finds several people about as close; then
+    the one in another camera's picture right now is them (the cameras
+    overlap), and close ids never seen in one picture together are one
+    person seen twice: they are merged (two ids ever seen together never are). A track that the item tracker
+    rejoins with a lost one (same place, same clothes) takes its gid.
+
+    Looks fail when a camera sees only part of a person (a camera over a
+    desk: a torso and an arm, never a face or legs). What the cameras saw
+    happen helps there: two cameras seeing a pick at the same moment by two
+    ids never seen together in one picture saw ONE person pick ONE item. The
+    two ids become one (the older), and what the person looks like in each
+    camera is kept, so next time that camera knows them by their look.
+    Likewise someone who comes into a camera's picture already holding
+    something, while an item that was carried out of every picture is still
+    on its way, is that someone with that item: the id and the item's id go
+    on in this camera.
+
+    And items in hand in two cameras at once, picked up within pair_pick_s
+    of each other and held together for pair_s, are one item in one hand
+    (the lab's cameras overlap): one item, one person. Which with which: by
+    what the items look like (the colours of each item's box, kept per
+    camera: a black can with a green logo looks so from either side), or,
+    with no look yet, only when each camera has one item in hand.
+
+    These are only trusted when they cannot be someone else's: no other pick
+    at that moment, one item in hand per camera, and the looks not clearly
+    apart (evidence_d). A wrong merge would mix two people's looks for good.
+
+items
+    an item's id comes from here, so it is unique across cameras. Its journey
+    is held by a gid: while held, every camera that sees that person follows
+    it too (carry_ins), from the hand; put down in one camera, it is put down
+    in every camera (ended_elsewhere); carried out of every picture, the
+    journey waits carry_s for the person to show up in a camera again, then
+    ends ("gone"). Only an item some camera has seen itself (the hand model
+    saw it in the hand, or the item models found its box) goes to other
+    cameras: a pick only the video model guessed stays where it was seen.
+    Each person brings at most two items (two hands), and a camera that
+    cannot find the item it was handed (declined) is not asked again for
+    decline_s.
+
+Saved (save / load, the server: <data-dir>/identities.npz, every minute
+and on stop): what each person looks like in each camera, which ids were
+seen together, the next person and item ids. A restart or a camera added
+later keeps everyone's id; a person unseen for people_keep_s is forgotten.
+The file holds what people look like (not pictures, but still about real
+people): it lives in data/, never committed.
+
+Thread-safe: each camera calls from its own worker thread.
+"""
+
+import json
+import os
+import threading
+from collections import deque
+from dataclasses import dataclass, field
+
+import numpy as np
+
+
+@dataclass
+class Params:
+    match_d: float = 0.18       # 1 - cosine of mean looks: the same person below this. Lab video
+                                # (OSNet-AIN): same person 0.01-0.12, two people 0.20-0.54
+    margin: float = 0.04        # ... and the next best person this much farther, else wait
+    looks: int = 3              # looks of a new track before deciding who it is ...
+    look_gap_s: float = 0.2     # ... this far apart (frames in a row look the same: no new information)
+    wait_s: float = 3.0         # decide by then with what there is (>= 1 look); ambiguous: a new person
+    every_s: float = 0.5        # a known person is looked at this often (their look per camera)
+    near_s: float = 3.0         # a person of this camera lost at most this long ago ...
+    near_r: float = 0.8         # ... this close to where the new track starts (box heights) ...
+    near_d: float = 0.3         # ... is the new track when its look is at least this close
+    bank: int = 40              # looks kept per person and camera
+    forget_s: float = 900.0     # a camera's track (and an ended journey) unseen this long is forgotten
+    people_keep_s: float = 12 * 3600.0     # a person unseen this long is forgotten (a new id when back)
+    saved_looks: int = 20       # looks per person and camera written to the file
+    same_pick_s: float = 3.0    # two cameras seeing the same person pick something up this close
+                                # in time: one item (the cameras overlap)
+    coincide_s: float = 3.0     # two cameras seeing a pick this close in time by two ids never seen
+                                # together: one person, one item (the ids are merged)
+    together_s: float = 1.0     # two ids seen in one picture within this long are two people
+    elsewhere_s: float = 1.0    # a person seen in another camera this recently is "there now"
+    arrive_s: float = 10.0      # a track this new to a camera, seen holding something: it may have
+                                # brought an item on its way from another camera
+    pair_pick_s: float = 5.0    # one item in hand in each of two cameras, picked this close in time ...
+    pair_s: float = 1.5         # ... and both held together this long: one item, one person
+    item_sim: float = 0.55      # ... looking at least this alike (item_similarity), when both looks known
+    item_margin: float = 0.1    # ... and clearly more alike than any other pairing of them
+    item_sure: float = 0.7      # items this alike outweigh the people's looks (a half-seen body in one
+                                # camera looks unlike the whole one in the other)
+    evidence_d: float = 0.55    # the rules above never join two people whose looks are this far apart
+                                # (another camera's angle and a half-seen body: one person up to ~0.45)
+    nearest: int = 3            # a look is compared with a person's this many closest looks in a camera
+                                # (a person turning away looks unlike their mean, like their own back)
+    carry_s: float = 60.0
+    decline_s: float = 10.0     # a camera that could not find an item it was handed: not again this soon
+    hands: int = 2              # items one person can bring into a picture
+    debug: bool = False         # print every decision (who a new track is, and how close)       # an item carried out of every picture: its holder has this long to
+                                # show up in a camera with it, else its journey ends there
+
+
+@dataclass
+class Person:
+    gid: int
+    looks: dict = field(default_factory=dict)       # camera -> deque of look vectors
+    tracks: dict = field(default_factory=dict)      # camera -> local track id now
+    where: dict = field(default_factory=dict)       # camera -> (t, box) last seen there
+    last_seen: float = 0.0
+
+    def mean(self, cam):
+        v = np.mean(self.looks[cam], axis=0)
+        return v / (np.linalg.norm(v) + 1e-9)
+
+    def dist(self, q, cam, k):
+        """1 - cosine of look q to this person in a camera: to the mean, or to the
+        mean of the k closest single looks when closer (another side of them)."""
+        bank = np.asarray(self.looks[cam])
+        d_mean = 1.0 - float(q @ self.mean(cam))
+        if len(bank) < 2 * k:
+            return d_mean
+        near = np.sort(1.0 - bank @ q)[:k]
+        return min(d_mean, float(near.mean()))
+
+
+@dataclass
+class Track:
+    cam: str
+    tid: int
+    first_seen: float
+    last_seen: float
+    gid: int | None = None
+    looks: list = field(default_factory=list)       # while undecided
+    last_look: float = -1e9
+    box: tuple | None = None                        # first box seen (x1, y1, x2, y2) px
+
+
+@dataclass
+class Journey:
+    id: int
+    cam: str                    # the camera that saw the pick
+    t_pick: float
+    gid: int | None = None      # who holds it (None until their id is decided)
+    holder: tuple | None = None  # (camera, local track id) of the newest holder
+    state: str = "held"         # held | placed | gone
+    cams: dict = field(default_factory=dict)        # camera -> "held" | "placed" | "gone" (its trail there)
+    t_end: float | None = None
+    left_all: float | None = None  # when the last camera's trail ended "gone"
+    ended_in: str | None = None    # camera where it was put down
+    seen: bool = False             # some camera saw the item itself (Hands23, or its box)
+    looks: dict = field(default_factory=dict)       # camera -> colours of its box there (item_look)
+    twin: int | None = None        # another camera's item picked at the same moment: joined once both
+                                   # are seen as objects (a guessed pick is not evidence)
+    declined: dict = field(default_factory=dict)    # camera -> when it could not find it
+
+
+class Registry:
+    def __init__(self, params=None):
+        self.p = params or Params()
+        self.lock = threading.Lock()
+        self.people = {}            # gid -> Person
+        self.tracks = {}            # (cam, tid) -> Track
+        self.journeys = {}          # item id -> Journey
+        self.next_gid = 1
+        self.next_item = 1
+        self.names = {}             # camera -> its name
+        self._pairs = {}            # (item id, item id) -> since when held at once (_pair_up)
+        self._said = {}             # (item id, item id) -> why not joined, last said (--debug-identity)
+        self.merged_people = {}     # id -> the id it became (merged), for reading old logs
+        self.merged_items = {}      # item id -> the item id it became
+        self.together = set()       # frozenset({gid, gid}) ever seen in one picture: two people
+        self.renames = {}           # camera -> {old item id: new}, for that camera to apply
+
+    # ------------------------------------------------------------ people
+    def wants_look(self, cam, t, tids):
+        """Which of this camera's tracks a look (ReID) is wanted for now:
+        every frame while undecided, every every_s after. -> {tid: any look
+        will do} (True: undecided for wait_s already, a half-hidden look is
+        better than none)."""
+        with self.lock:
+            out = {}
+            for tid in tids:
+                tr = self.tracks.get((cam, tid))
+                gap = self.p.look_gap_s if tr is None or tr.gid is None else self.p.every_s
+                if tr is None or t - tr.last_look >= gap:
+                    out[tid] = tr is not None and tr.gid is None and t - tr.first_seen > self.p.wait_s
+            return out
+
+    def update(self, cam, t, boxes, looks):
+        """One frame of a camera: boxes {tid: (x1, y1, x2, y2) px} seen now,
+        looks {tid: vector} that came back from the ReID model (any frame's).
+        -> {tid: gid or None}."""
+        p = self.p
+        tids = list(boxes)
+        with self.lock:
+            for tid, box in boxes.items():
+                tr = self.tracks.get((cam, tid))
+                if tr is None:
+                    tr = self.tracks[(cam, tid)] = Track(cam, tid, t, t)
+                if tr.box is None:
+                    tr.box = tuple(map(float, box))
+                tr.last_seen = t
+            for tid, v in looks.items():
+                tr = self.tracks.get((cam, tid))
+                if tr is None:
+                    continue
+                if tr.gid is None:
+                    tr.looks.append(v)
+                else:
+                    self._learn(self.people[tr.gid], cam, v)
+            now = set(tids)
+            # undecided tracks, the longest waiting first
+            for tr in sorted((self.tracks[(cam, tid)] for tid in tids), key=lambda x: x.first_seen):
+                if tr.gid is None and not tr.looks and t - tr.first_seen > 3 * p.wait_s:
+                    self._assign(tr, self._new_person(), t)     # never a clear look (always half hidden)
+                if tr.gid is not None or not tr.looks:
+                    continue
+                if len(tr.looks) < p.looks and t - tr.first_seen < p.wait_s and not self._near(tr, t, now):
+                    continue
+                self._decide(tr, t, now)
+            here = set()
+            for tid in tids:
+                tr = self.tracks[(cam, tid)]
+                if tr.gid is not None:
+                    person = self.people[tr.gid]
+                    person.last_seen = t
+                    person.tracks[cam] = tid
+                    person.where[cam] = (t, tuple(map(float, boxes[tid])))
+                    here.add(tr.gid)
+            here = sorted(here)
+            for i, a in enumerate(here):
+                for b in here[i + 1:]:
+                    self.together.add(frozenset((a, b)))
+            self._forget(t)
+            return {tid: self.tracks[(cam, tid)].gid for tid in tids}
+
+    def looked(self, cam, t, tids):
+        """A look of these tracks was sent to the ReID model now."""
+        with self.lock:
+            for tid in tids:
+                tr = self.tracks.get((cam, tid))
+                if tr is not None:
+                    tr.last_look = t
+                else:
+                    self.tracks[(cam, tid)] = Track(cam, tid, t, t, last_look=t)
+
+    def _near(self, tr, t, now):
+        """People of this camera lost moments ago where the track started,
+        whose look is already close enough -> [(d, person)], or []."""
+        if tr.box is None or not tr.looks:
+            return []
+        q = np.mean(tr.looks, axis=0)
+        q = q / (np.linalg.norm(q) + 1e-9)
+        cx, cy = (tr.box[0] + tr.box[2]) / 2, (tr.box[1] + tr.box[3]) / 2
+        out = []
+        for person in self.people.values():
+            seen = person.where.get(tr.cam)
+            tid = person.tracks.get(tr.cam)
+            if seen is None or (tid in now and tid != tr.tid) or t - seen[0] > self.p.near_s:
+                continue
+            b = seen[1]
+            h = max(1.0, b[3] - b[1], tr.box[3] - tr.box[1])
+            if np.hypot(cx - (b[0] + b[2]) / 2, cy - (b[1] + b[3]) / 2) > self.p.near_r * h:
+                continue
+            if tr.cam not in person.looks:
+                continue
+            d = 1.0 - float(q @ person.mean(tr.cam))
+            if d < self.p.near_d:
+                out.append((d, person))
+        return sorted(out, key=lambda x: x[0])
+
+    def _learn(self, person, cam, v):
+        person.looks.setdefault(cam, deque(maxlen=self.p.bank)).append(v)
+
+    def _decide(self, tr, t, now):
+        """Who an undecided track is: the closest person not in this camera's
+        picture now, when close and clearly closer than the next; else, while
+        it may still become clear, wait; else a new person."""
+        near = self._near(tr, t, now)
+        if len(near) == 1 or (len(near) > 1 and near[1][0] - near[0][0] >= self.p.margin):
+            if self.p.debug:
+                print(f"[identity] {tr.cam} track {tr.tid}: where #{near[0][1].gid} was lost, look {near[0][0]:.2f}")
+            self._assign(tr, near[0][1], t)
+            return
+        q = np.mean(tr.looks, axis=0)
+        q = q / (np.linalg.norm(q) + 1e-9)
+        dists = []
+        for person in self.people.values():
+            tid = person.tracks.get(tr.cam)
+            if tid is not None and tid in now and tid != tr.tid:
+                continue                 # in this picture already: someone else
+            if not person.looks:
+                continue                 # never seen clearly: nothing to compare with
+            d = min(person.dist(q, c, self.p.nearest) for c in person.looks)
+            dists.append((d, person))
+        dists.sort(key=lambda x: x[0])
+        best = dists[0] if dists else None
+        second = dists[1][0] if len(dists) > 1 else 9.0
+        if self.p.debug:
+            print(f"[identity] {tr.cam} track {tr.tid} ({len(tr.looks)} looks, {t - tr.first_seen:.1f}s): "
+                  + (", ".join(f"#{q.gid} {d:.2f}" for d, q in dists[:4]) or "nobody to compare"))
+        if best is not None and best[0] < self.p.match_d and second - best[0] >= self.p.margin:
+            self._assign(tr, best[1], t)
+            return
+        if best is not None and best[0] < self.p.match_d:
+            tied = [p for d, p in dists if d < self.p.match_d and d - best[0] < self.p.margin]
+            # the cameras overlap: the one in another camera's picture right now
+            there = [p for p in tied if any(c != tr.cam and t - w[0] <= self.p.elsewhere_s
+                                            for c, w in p.where.items())]
+            if len(there) == 1:
+                if self.p.debug:
+                    print(f"[identity] {tr.cam} track {tr.tid}: #{there[0].gid}, the one of "
+                          f"{[p.gid for p in tied]} in another camera now")
+                self._assign(tr, there[0], t)
+                return
+            if len(tied) == 1:           # the only one under the threshold, the next just above it
+                self._assign(tr, tied[0], t)
+                return
+            # one person under several ids: never together, alike -> one id
+            if self._one_person(tied, t):
+                keep = min(p.gid for p in tied)
+                for p in tied:
+                    if p.gid != keep:
+                        self._merge(keep, p.gid)
+                print(f"[identity] #{', #'.join(str(p.gid) for p in tied if p.gid != keep)} is #{keep}: "
+                      f"alike in {self.names.get(tr.cam, tr.cam)}, never seen together")
+                self._assign(tr, self.people[keep], t)
+                return
+            if t - tr.first_seen < self.p.wait_s:
+                return                   # two people look alike: more looks
+        self._assign(tr, self._new_person(), t)
+
+    def _one_person(self, people, t):
+        """Are these ids one person seen several times: no two ever in one
+        picture, each alike to the others?"""
+        for i, a in enumerate(people):
+            for b in people[i + 1:]:
+                if not self._could_be_one(a.gid, b.gid, t) or self._apart_people(a.gid, b.gid, self.p.match_d):
+                    return False
+        return True
+
+    def _new_person(self):
+        person = Person(self.next_gid)
+        self.next_gid += 1
+        self.people[person.gid] = person
+        return person
+
+    def _assign(self, tr, person, t):
+        tr.gid = person.gid
+        for v in tr.looks:
+            self._learn(person, tr.cam, v)
+        tr.looks = []
+        person.tracks[tr.cam] = tr.tid
+        person.last_seen = t
+        # an item journey waiting for its holder's id
+        for j in self.journeys.values():
+            if j.gid is None and j.holder == (tr.cam, tr.tid):
+                j.gid = person.gid
+
+    def link(self, cam, tid, old_tid):
+        """The item tracker took track `tid` for lost track `old_tid` (same
+        place and clothes, or the hand now holding its item): the same person."""
+        with self.lock:
+            old = self.tracks.get((cam, old_tid))
+            tr = self.tracks.get((cam, tid))
+            if old is None or old.gid is None or tr is None or tr.gid == old.gid:
+                return
+            if tr.gid is not None:
+                # decided apart already (the ReID model said someone else): the tracker's
+                # rejoin is the stronger evidence for the same picture, moments apart
+                for j in self.journeys.values():
+                    if j.gid == tr.gid and j.holder == (cam, tid):
+                        j.gid = old.gid
+            person = self.people[old.gid]
+            for v in tr.looks:
+                self._learn(person, cam, v)
+            tr.gid, tr.looks = old.gid, []
+            person.tracks[cam] = tid
+
+    def _join(self, j, tr, gid, cam, t, why):
+        """This camera's pick is journey j going on here: one person, one item -> j's id."""
+        if j.gid is None and gid is not None:
+            j.gid = gid
+        elif j.gid is not None and gid is None and tr is not None:
+            self._assign(tr, self.people[j.gid], t)
+            print(f"[identity] {self.names.get(cam, cam)}: track {tr.tid} is #{j.gid} ({why})")
+        elif j.gid is not None and gid is not None:
+            keep, drop = min(j.gid, gid), max(j.gid, gid)
+            self._merge(keep, drop)
+            print(f"[identity] #{drop} is #{keep}: {self.names.get(cam, cam)} and "
+                  f"{self.names.get(j.cam, j.cam)} ({why})")
+        j.cams[cam] = "held"
+        j.left_all = None
+        return j.id
+
+    def _likeliest(self, journeys, tr, gid):
+        """Of journeys whose holder may be this track, the one: first the holder
+        (the only one, or the one that looks clearly most like the track), then
+        of their items the one carried out of a picture last (it is the one
+        that came along), else the newest."""
+        holders = {j.gid for j in journeys if j.gid in self.people}
+        if not holders:
+            return None
+        if len(holders) > 1:
+            looks = list(tr.looks) + (list(self.people[gid].looks.get(tr.cam, ())) if gid in self.people else [])
+            if not looks:
+                return None
+            q = np.mean(looks, axis=0)
+            q = q / (np.linalg.norm(q) + 1e-9)
+            scored = sorted((min((1.0 - float(q @ self.people[h].mean(c)) for c in self.people[h].looks),
+                                 default=9.0), h) for h in holders)
+            if scored[1][0] - scored[0][0] < self.p.margin:
+                return None          # two people it could be: rather a new item than the wrong one
+            holders = {scored[0][1]}
+        mine = [j for j in journeys if j.gid in holders]
+        return max(mine, key=lambda j: (j.left_all is not None, j.left_all or 0.0, j.t_pick))
+
+    def _held_in(self, cam, besides=None):
+        """Items seen in hand (the item itself, not only a guessed pick) in a
+        camera's picture now, other than `besides`."""
+        return sum(1 for j in self.journeys.values()
+                   if j.state == "held" and j.cams.get(cam) == "held" and j.seen and j is not besides)
+
+    def _apart(self, tr, gid, other):
+        """Do this track (and its id) and person `other` look clearly like two people?
+        Not known (no looks to compare): no."""
+        po = self.people.get(other)
+        looks = list(tr.looks)
+        if gid in self.people:
+            for dq in self.people[gid].looks.values():
+                looks += list(dq)
+        if po is None or not po.looks or not looks:
+            return False
+        q = np.mean(looks, axis=0)
+        q = q / (np.linalg.norm(q) + 1e-9)
+        return min(po.dist(q, c, self.p.nearest) for c in po.looks) > self.p.evidence_d
+
+    def _apart_people(self, a, b, limit=None):
+        """Do persons a and b look clearly like two people (any cameras):
+        farther apart than limit (default evidence_d)?"""
+        pa, pb = self.people.get(a), self.people.get(b)
+        if pa is None or pb is None or not pa.looks or not pb.looks:
+            return False
+        limit = self.p.evidence_d if limit is None else limit
+        d = 9.0
+        for c, dq in pa.looks.items():        # camera by camera: one camera's light and angle at a time
+            q = np.mean(dq, axis=0)
+            q = q / (np.linalg.norm(q) + 1e-9)
+            d = min(d, min(pb.dist(q, c2, self.p.nearest) for c2 in pb.looks))
+        return d > limit
+
+    def _could_be_one(self, a, b, t):
+        """Could ids a and b be one person: never both in one picture lately?
+        (None: not decided yet, could be anyone.)"""
+        if a is None or b is None:
+            return True
+        if frozenset((a, b)) in self.together:
+            return False
+        pa, pb = self.people.get(a), self.people.get(b)
+        if pa is None or pb is None:
+            return False
+        for cam, (ta, _) in pa.where.items():
+            tb = pb.where.get(cam)
+            if tb is not None and t - ta <= self.p.together_s and t - tb[0] <= self.p.together_s:
+                return False
+        return True
+
+    def _merge(self, keep, drop):
+        """Ids keep and drop are one person: drop goes, its looks per camera,
+        tracks and items go to keep."""
+        pk, pd = self.people[keep], self.people.pop(drop)
+        self.merged_people[drop] = keep
+        for cam, looks in pd.looks.items():
+            pk.looks.setdefault(cam, deque(maxlen=self.p.bank)).extend(looks)
+        for cam, tid in pd.tracks.items():
+            if cam not in pk.where or pd.where.get(cam, (0,))[0] >= pk.where[cam][0]:
+                pk.tracks[cam] = tid
+                if cam in pd.where:
+                    pk.where[cam] = pd.where[cam]
+        pk.last_seen = max(pk.last_seen, pd.last_seen)
+        for tr in self.tracks.values():
+            if tr.gid == drop:
+                tr.gid = keep
+        for j in self.journeys.values():
+            if j.gid == drop:
+                j.gid = keep
+        self.together = {frozenset(keep if g == drop else g for g in pair) for pair in self.together}
+        self.together = {pair for pair in self.together if len(pair) == 2}
+
+    def final_person(self, gid):
+        """The id a person goes by now (after merges), for an id from earlier."""
+        seen = set()
+        while gid in self.merged_people and gid not in seen:
+            seen.add(gid)
+            gid = self.merged_people[gid]
+        return gid
+
+    def final_item(self, item_id):
+        seen = set()
+        while item_id in self.merged_items and item_id not in seen:
+            seen.add(item_id)
+            item_id = self.merged_items[item_id]
+        return item_id
+
+    def gid(self, cam, tid):
+        with self.lock:
+            tr = self.tracks.get((cam, tid))
+            return None if tr is None else tr.gid
+
+    def _forget(self, t):
+        for key in [k for k, tr in self.tracks.items() if t - tr.last_seen > self.p.forget_s]:
+            del self.tracks[key]
+        for gid in [g for g, q in self.people.items() if t - q.last_seen > self.p.people_keep_s]:
+            del self.people[gid]
+        for jid in [i for i, j in self.journeys.items()
+                    if j.state != "held" and t - (j.t_end or t) > self.p.forget_s]:
+            del self.journeys[jid]
+
+    # ------------------------------------------------------------ items
+    def new_item_id(self):
+        with self.lock:
+            self.next_item += 1
+            return self.next_item - 1
+
+    # ------------------------------------------------------------ the file
+    def save(self, path):
+        """Write the people (looks per camera), who was seen together and the
+        next ids to `path` (.npz), atomically."""
+        with self.lock:
+            arrays, people = {}, []
+            for g, q in self.people.items():
+                cams = []
+                for k, (cam, looks) in enumerate(q.looks.items()):
+                    if looks:
+                        arrays[f"p{g}_{k}"] = np.asarray(list(looks)[-self.p.saved_looks:], np.float16)
+                        cams.append(cam)
+                people.append({"gid": g, "lastSeen": q.last_seen, "cams": cams})
+            meta = {"nextGid": self.next_gid, "nextItem": self.next_item, "people": people,
+                    "together": [sorted(p) for p in self.together if all(g in self.people for g in p)],
+                    "names": self.names}
+        arrays["meta"] = np.frombuffer(json.dumps(meta).encode("utf-8"), np.uint8)
+        part = path + ".part.npz"
+        np.savez_compressed(part, **arrays)
+        os.replace(part, path)
+
+    def load(self, path, now):
+        """Read what save() wrote (nothing there: a fresh start). -> people loaded."""
+        if not os.path.isfile(path):
+            return 0
+        with np.load(path) as z, self.lock:
+            meta = json.loads(bytes(z["meta"]).decode("utf-8"))
+            self.next_gid = max(self.next_gid, int(meta["nextGid"]))
+            self.next_item = max(self.next_item, int(meta["nextItem"]))
+            self.names.update(meta.get("names", {}))
+            for row in meta["people"]:
+                if now - row["lastSeen"] > self.p.people_keep_s:
+                    continue
+                q = Person(int(row["gid"]), last_seen=float(row["lastSeen"]))
+                for k, cam in enumerate(row["cams"]):
+                    q.looks[cam] = deque((v.astype(np.float32) for v in z[f"p{q.gid}_{k}"]), maxlen=self.p.bank)
+                self.people[q.gid] = q
+            self.together = {frozenset(p) for p in meta.get("together", [])
+                             if all(g in self.people for g in p) and len(p) == 2}
+            return len(self.people)
+
+    def picked(self, cam, name, item_id, tid, t):
+        """A camera saw a pick: the start of a journey. -> the id the item goes
+        by: another camera's, when that camera saw the same person pick
+        something up at the same time (the cameras overlap: one item)."""
+        with self.lock:
+            self.names[cam] = name
+            tr = self.tracks.get((cam, tid))
+            gid = None if tr is None else tr.gid
+            if gid is not None:
+                for j in self.journeys.values():
+                    if (j.gid == gid and j.state == "held" and j.cam != cam and j.cams.get(cam) != "held"
+                            and abs(j.t_pick - t) <= self.p.same_pick_s):
+                        j.cams[cam] = "held"
+                        j.left_all = None
+                        return j.id
+            twin = None
+            if tr is not None:
+                open_ = [j for j in self.journeys.values()
+                         if j.state == "held" and j.cams.get(cam) != "held"
+                         and (gid is None or j.gid != gid)
+                         and self._could_be_one(j.gid, gid, t) and not self._apart(tr, gid, j.gid)]
+                # the same pick seen by another camera, under another id: one person, one item,
+                # once both are seen as objects (holding: _join_twins)
+                at_once = [j for j in self.journeys.values()
+                           if j.state == "held" and j.cam != cam and j.cams.get(cam) != "held"
+                           and abs(j.t_pick - t) <= self.p.coincide_s]
+                twins = [j for j in at_once if (gid is None or j.gid != gid) and self._could_be_one(j.gid, gid, t)]
+                if len(twins) == 1:
+                    twin = twins[0].id
+                if self.p.debug and at_once:
+                    why = ("a twin, joined once both are seen" if twin is not None
+                           else "several picks at once elsewhere" if len(twins) > 1
+                           else "the holders were seen together")
+                    print(f"[identity] {name} item {item_id} (#{gid}) picked as "
+                          f"{', '.join(f'{self.names.get(j.cam, j.cam)} item {j.id} (#{j.gid})' for j in at_once)}"
+                          f": {why}")
+                # someone new here, holding something: an item carried out of every picture
+                if t - tr.first_seen <= self.p.arrive_s:
+                    came = [j for j in open_ if j.gid is not None and j.seen and j.left_all is not None
+                            and t - j.left_all <= self.p.carry_s]
+                    j = self._likeliest(came, tr, gid)
+                    if j is not None:
+                        return self._join(j, tr, gid, cam, t, "the item came along")
+            j = Journey(item_id, cam, t, gid=gid, holder=(cam, tid), twin=twin)
+            j.cams[cam] = "held"
+            self.journeys[item_id] = j
+            return item_id
+
+    def _join_twins(self, t):
+        """Picks two cameras saw at the same moment (picked: twin), now both
+        seen as objects: one item, one person - unless the people look clearly
+        apart and the items do not clearly look alike."""
+        for j in list(self.journeys.values()):
+            if j.twin is None or j.id not in self.journeys:
+                continue
+            tw = self.journeys.get(j.twin)
+            if tw is None or tw.state != "held" or j.state != "held":
+                j.twin = None
+                continue
+            if not (j.seen and tw.seen):
+                continue
+            sim = self._item_sim(j, tw)
+            if (j.gid is not None and tw.gid is not None and j.gid != tw.gid
+                    and self._apart_people(j.gid, tw.gid) and (sim is None or sim < self.p.item_sure)):
+                if self.p.debug:
+                    print(f"[identity] item {j.id} (#{j.gid}) and item {tw.id} (#{tw.gid}) picked at once, "
+                          f"but the people look apart" + (f" and the items only {sim:.2f} alike" if sim else ""))
+                j.twin = None
+                continue
+            a = next((c for c, s in j.cams.items() if s == "held"), j.cam)
+            j.twin = None
+            self._join_items(tw, j, tw.cam, a, -1.0 if sim is None else sim, "picked at the same moment", t)
+            return
+
+    def holding(self, cam, t, held, seen=()):
+        """This camera's items in hand now: {item id: local track id of the
+        holder}; seen: the ids of those it sees itself (Hands23, or a box)."""
+        with self.lock:
+            for item_id, tid in held.items():
+                j = self.journeys.get(item_id)
+                if j is None or j.state != "held":
+                    continue
+                if item_id in seen:
+                    j.seen = True
+                j.cams[cam] = "held"
+                j.left_all = None
+                tr = self.tracks.get((cam, tid))
+                if tr is not None and tr.gid is not None:
+                    j.gid, j.holder = tr.gid, (cam, tid)
+            for c, js in self.held_by_cam().items():      # an item seen held in this camera no more
+                for j in js:
+                    if c == cam and j.id not in held:
+                        j.cams[cam] = "ended"
+            self._join_twins(t)
+            self._pair_up(t)
+
+    def held_by_cam(self):
+        out = {}
+        for j in self.journeys.values():
+            if j.state == "held":
+                for c, s in j.cams.items():
+                    if s == "held":
+                        out.setdefault(c, []).append(j)
+        return out
+
+    def _pair_up(self, t):
+        """Items in hand in two cameras at once that are one item: picked up
+        close in time, held together for pair_s, by people who may be one,
+        and either looking alike (item_look: colours of the item's box) or,
+        without looks, the only item in hand in each camera."""
+        held = self.held_by_cam()
+        cands = []
+        for a, ja_all in held.items():
+            for b, jb_all in held.items():
+                if a >= b:
+                    continue
+                single = len(ja_all) == 1 and len(jb_all) == 1
+                for ja in ja_all:
+                    for jb in jb_all:
+                        if ja is jb or ja.cams.get(b) == "held" or jb.cams.get(a) == "held":
+                            continue
+                        if not (ja.seen and jb.seen and abs(ja.t_pick - jb.t_pick) <= self.p.pair_pick_s):
+                            continue
+                        sim = self._item_sim(ja, jb)
+                        why = None
+                        if not (ja.gid is None or jb.gid is None or ja.gid == jb.gid):
+                            if not self._could_be_one(ja.gid, jb.gid, t):
+                                why = "the holders were seen together"
+                            elif self._apart_people(ja.gid, jb.gid) and (sim is None or sim < self.p.item_sure):
+                                why = "the holders look apart"
+                        if why is None and sim is None and not single:
+                            why = "several items in hand, no look of them yet"
+                        if why is None and sim is not None and sim < self.p.item_sim:
+                            why = f"they look different ({sim:.2f})"
+                        if why is not None:
+                            self._say(ja, jb, a, b, why)
+                            continue
+                        cands.append((-1.0 if sim is None else sim, a, b, ja, jb))
+        cands.sort(key=lambda c: -c[0])
+        used, live = set(), set()
+        for sim, a, b, ja, jb in cands:
+            if ja.id in used or jb.id in used:
+                continue
+            # the best match of both, clearly (else: two alike items, wait)
+            rivals = [c[0] for c in cands if c[0] >= 0 and (c[3] in (ja, jb) or c[4] in (ja, jb))
+                      and (c[3], c[4]) != (ja, jb)]
+            if sim >= 0 and rivals and sim - max(rivals) < self.p.item_margin:
+                continue
+            used |= {ja.id, jb.id}
+            key = (min(ja.id, jb.id), max(ja.id, jb.id))
+            live.add(key)
+            since = self._pairs.setdefault(key, t)
+            if t - since < self.p.pair_s:
+                continue
+            self._join_items(ja, jb, a, b, sim, "held at once", t)
+            return                       # the journeys changed: the rest next frame
+        for key in [k for k in self._pairs if k not in live]:
+            del self._pairs[key]
+
+    def _say(self, ja, jb, a, b, why):
+        """--debug-identity: why two items in hand at once are not joined (once per reason)."""
+        if not self.p.debug:
+            return
+        key = (min(ja.id, jb.id), max(ja.id, jb.id))
+        if self._said.get(key) != why:
+            self._said[key] = why
+            print(f"[identity] item {ja.id} ({self.names.get(a, a)}, #{ja.gid}) and item {jb.id} "
+                  f"({self.names.get(b, b)}, #{jb.gid}) in hand at once, not joined: {why}")
+
+    def _join_items(self, ja, jb, a, b, sim, how, t):
+        keep, drop = (ja, jb) if ja.id < jb.id else (jb, ja)
+        drop_cams = [c for c, s in drop.cams.items() if s == "held"]
+        why = (f"{how}, alike {sim:.2f}" if sim >= 0 else
+               f"{how}, the only item in hand in each" if how == "held at once" else how)
+        if drop.gid is None and keep.gid is not None and drop.holder is not None:
+            tr = self.tracks.get(drop.holder)
+            if tr is not None and tr.gid is None:
+                self._assign(tr, self.people[keep.gid], t)
+        if keep.gid is not None and drop.gid is not None and keep.gid != drop.gid:
+            g_keep, g_drop = min(keep.gid, drop.gid), max(keep.gid, drop.gid)
+            self._merge(g_keep, g_drop)
+            keep.gid = g_keep
+            print(f"[identity] #{g_drop} is #{g_keep}: they hold one item in "
+                  f"{self.names.get(a, a)} and {self.names.get(b, b)}")
+        elif keep.gid is None:
+            keep.gid = drop.gid
+        for c in drop_cams:
+            keep.cams[c] = "held"
+            self.renames.setdefault(c, {})[drop.id] = keep.id
+        for c, look in drop.looks.items():
+            keep.looks.setdefault(c, look)
+        keep.t_pick = min(keep.t_pick, drop.t_pick)
+        del self.journeys[drop.id]
+        self.merged_items[drop.id] = keep.id
+        print(f"[identity] item {drop.id} is item {keep.id}: {self.names.get(a, a)} and "
+              f"{self.names.get(b, b)} ({why})")
+
+    # ------------------------------------------------------------ what an item looks like
+    def item_look(self, cam, item_id, look):
+        """The colours of the item's box in this camera (following.item_look)."""
+        with self.lock:
+            j = self.journeys.get(item_id)
+            if j is not None:
+                j.looks[cam] = look
+
+    def _item_sim(self, ja, jb):
+        """How alike two items look (best over their cameras), 0-1; None without looks."""
+        best = None
+        for ca, la in ja.looks.items():
+            for cb, lb in jb.looks.items():
+                if ca != cb:
+                    s = item_similarity(la, lb)
+                    best = s if best is None else max(best, s)
+        return best
+
+    def renamed(self, cam):
+        """Items of this camera that go by another id now -> {old: new} (once)."""
+        with self.lock:
+            return self.renames.pop(cam, {})
+
+    def ended(self, cam, item_id, how, t):
+        """A camera's trail of the item ended: "placed" ends the journey;
+        "gone" (out of this picture) ends it only if no camera follows it and
+        its holder does not show up again within carry_s."""
+        with self.lock:
+            j = self.journeys.get(item_id)
+            if j is None or j.state != "held":
+                return
+            j.cams[cam] = how
+            if how == "placed":
+                j.state, j.t_end, j.ended_in = "placed", t, cam
+            elif not any(s == "held" for s in j.cams.values()):
+                j.left_all = t
+
+    def carry_ins(self, cam, name, t, gids):
+        """Journeys held by someone this camera sees now ({tid: gid}) that it
+        does not follow yet -> [(item id, tid, came from camera name)]. Asked
+        every frame until the camera follows it (holding)."""
+        with self.lock:
+            self.names[cam] = name
+            out = []
+            by_gid = {g: tid for tid, g in gids.items() if g is not None}
+            here = {}                    # gid -> items already in their hands in this picture
+            for j in self.journeys.values():
+                if j.state == "held" and j.cams.get(cam) == "held":
+                    here[j.gid] = here.get(j.gid, 0) + 1
+            for j in sorted(self.journeys.values(), key=lambda j: -j.t_pick):     # newest first
+                if (j.state != "held" or not j.seen or j.gid not in by_gid or j.cams.get(cam) == "held"
+                        or t - j.declined.get(cam, -1e9) < self.p.decline_s
+                        or here.get(j.gid, 0) >= self.p.hands):
+                    continue
+                here[j.gid] = here.get(j.gid, 0) + 1
+                came = [self.names.get(c, c) for c, s in j.cams.items() if c != cam]
+                out.append((j.id, by_gid[j.gid], came[-1] if came else None))
+            return out
+
+    def retract(self, item_id):
+        """The item was never there (a guessed pick no camera saw as an object)."""
+        with self.lock:
+            self.journeys.pop(item_id, None)
+            for ren in self.renames.values():
+                ren.pop(item_id, None)
+
+    def decline(self, cam, item_id, t):
+        """This camera could not find the item it was handed (carry_ins)."""
+        with self.lock:
+            j = self.journeys.get(item_id)
+            if j is not None:
+                j.declined[cam] = t
+                if j.cams.get(cam) == "held":
+                    j.cams[cam] = "declined"
+                if j.state == "held" and not any(s == "held" for s in j.cams.values()) and j.left_all is None:
+                    j.left_all = t
+
+    def ended_elsewhere(self, cam, item_ids):
+        """Of this camera's items in hand, those whose journey ended in
+        another camera -> [(item id, state, camera name)]."""
+        with self.lock:
+            out = []
+            for i in item_ids:
+                j = self.journeys.get(i)
+                if j is not None and j.state != "held" and j.ended_in != cam:
+                    out.append((i, j.state, self.names.get(j.ended_in, j.ended_in)))
+            return out
+
+    def tick(self, t):
+        """Journeys out of every picture for carry_s end "gone"."""
+        with self.lock:
+            for j in self.journeys.values():
+                if j.state == "held" and j.left_all is not None and t - j.left_all > self.p.carry_s:
+                    j.state, j.t_end = "gone", t
+
+    def journey_open(self, item_id, besides=()):
+        """Still on its way: held in a camera other than `besides`, or out of
+        every picture with its holder yet to show up?"""
+        with self.lock:
+            j = self.journeys.get(item_id)
+            if j is None or j.state != "held":
+                return False
+            return j.left_all is not None or any(s == "held" and c not in besides for c, s in j.cams.items())
+
+    def journey(self, item_id):
+        with self.lock:
+            j = self.journeys.get(item_id)
+            return None if j is None else {"gid": j.gid, "state": j.state, "cams": dict(j.cams)}
+
+
+def item_similarity(a, b):
+    """Two item looks (following.item_look: hue x saturation, then value
+    histograms, each summing to 1) -> 0-1, the histograms' overlap; brightness
+    counts less (cameras expose differently)."""
+    n = len(a) - ITEM_V_BINS
+    hs = float(np.minimum(a[:n], b[:n]).sum())
+    v = float(np.minimum(a[n:], b[n:]).sum())
+    return 0.7 * hs + 0.3 * v
+
+
+ITEM_V_BINS = 8
+
+_shared = None
+_shared_lock = threading.Lock()
+
+
+def shared():
+    global _shared
+    with _shared_lock:
+        if _shared is None:
+            _shared = Registry()
+        return _shared

@@ -7,7 +7,7 @@ cameras, and where they put it, for several cameras at once, around the clock.
         -> one GPU engine for all (engine): YOLOv8-pose batched across
            cameras, ByteTrack per camera
         -> the item following (following, tracking/) beside the engine: when a
-           hand picks something up and puts it down (VideoMAE on SSv2, Hands23),
+           hand picks something up and puts it down (Hands23),
            each item followed (follow): its path while held, where it was
            put down (or carried out of the picture)
         -> picture + people + items on the move to every browser that watches,
@@ -24,11 +24,10 @@ they are enabled.
 
 Weights ship beside this file (model/: yolov8n-pose.pt and the item models of
 tracking/item_models, downloaded on first use or ahead of time with
-`python tracking/item_models.py --fetch`; --model-dir points elsewhere). The
-action model (VideoMAE) comes from HuggingFace on first use; the hand model
-(Hands23) needs detectron2 and its weights in third_party/ (tracking/README.md).
-Python 3.12 with the packages in requirements.txt (CUDA torch, ultralytics,
-transformers, PyAV, websockets):
+`python -m tracking.item_models --fetch`; --model-dir points elsewhere). The
+hand model (Hands23) needs detectron2 and its weights in third_party/
+(tracking/README.md). Python 3.12 with the packages in requirements.txt (CUDA
+torch, ultralytics, PyAV, websockets):
 
     python -m venv .venv
     .venv\\Scripts\\pip install -r requirements.txt
@@ -74,13 +73,21 @@ Protocol (WebSocket, JSON text + binary)
 
 Box: x1,y1,x2,y2,conf (normalized), trackId, keypoints (17 x [x, y, conf], normalized).
 Clips carry trigger (item | sensor) and items (below, with pickOffsetMs / endOffsetMs
-into the clip).
+into the clip). A journey clip (an item carried from one camera's picture into
+another's: one clip, cut from camera to camera) also carries cameraIds and
+parts [{cameraId, cameraName, offsetMs}].
 
-Item (camera_frame / stream_frame "items"): id, trackId (who took it), state
-(held | placed | gone), certain, pickT / endT (server
-clock, s; endT null while held), path ([[x, y], ...] normalized, at most 80
-points; its last point is the item now while held), end ([x, y] where it
-ended, or null), box (the item's box or null), label (the detector's guess).
+Item (camera_frame / stream_frame "items"): id (the same on every camera),
+trackId (who holds / took it), state (held | placed | gone), certain, pickT /
+endT (server clock, s; endT null while held), path ([[x, y], ...] normalized,
+at most 80 points; its last point is the item now while held), end ([x, y]
+where it ended, or null), box (the item's box or null), label (the detector's
+guess), from (carried in from that camera, or null), endedIn (its way ended in
+that camera, or null).
+
+trackId (boxes and items) is the person's id on every camera the server runs
+(tracking/identity: ReID), null while a new person is being looked at; a test
+stream and --no-cross-camera keep the camera's own track ids.
 """
 
 import argparse
@@ -106,7 +113,8 @@ os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
 import torch  # noqa: E402
 import websockets  # noqa: E402
 
-from nvr.cameras import CameraWorker, StreamSource, describe, display_jpeg, list_usb_cameras  # noqa: E402
+from nvr import positions  # noqa: E402
+from nvr.cameras import CameraWorker, ClipJoiner, StreamSource, describe, display_jpeg, list_usb_cameras  # noqa: E402
 from nvr.sensors import SensorHub, SensorStore  # noqa: E402
 from nvr.store import (STREAM_SCHEMES, USB_PATTERN, CameraStore, ClipStore,  # noqa: E402
                        public_camera, unredact)
@@ -117,6 +125,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(HERE, "model")          # pose + item model weights
 OUTBOX_LIMIT = 500           # queued JSON messages per viewer before the oldest go
 RETENTION_EVERY_S = 3600
+IDENTITIES_EVERY_S = 60       # how often what each person looks like is saved (tracking/identity)
 
 sessions = {}                # "Test connection" sessions, by id
 
@@ -180,6 +189,7 @@ class Hub:
         self.cameras = cameras
         self.clips = clips
         self.workers = {}            # camera id -> CameraWorker
+        self.joiner = ClipJoiner(self)   # one clip per item journey across cameras
         self.viewers = set()
         self.sensors = None          # SensorHub, set in main()
 
@@ -211,6 +221,7 @@ class Hub:
     async def stop_all(self):
         for cid in list(self.workers):
             await self._stop(cid)
+        await self.joiner.flush()
 
     async def apply(self, camera):
         """Bring the running worker in line with a saved camera."""
@@ -477,11 +488,15 @@ def make_handler(hub):
 
 
 # ===========================================================================
-async def main():
+def parse_args(argv=None):
+    """The server's options (also tools/run_cameras.py's). -> argparse.Namespace"""
     p = argparse.ArgumentParser()
     p.add_argument("--model-dir", default=MODEL_DIR,
-                   help="pose and item model weights (yolov8n-pose.pt, YOLOE, SAM 2, VitTrack)")
+                   help="pose and item model weights (yolov8n-pose.pt, YOLOE, VitTrack, ReID)")
     p.add_argument("--yolo-weights", help="pose model (default: <model-dir>/yolov8n-pose.pt)")
+    p.add_argument("--pose-trt", action="store_true",
+                   help="run the pose model as the TensorRT engine tools/export_trt.py built "
+                        "(<model-dir>/yolov8n-pose.engine)")
     p.add_argument("--host", default="127.0.0.1",
                    help="keep 127.0.0.1 until the server checks accounts")
     p.add_argument("--port", type=int, default=8765)
@@ -491,11 +506,24 @@ async def main():
     p.add_argument("--no-follow", dest="follow", action="store_false",
                    help="do not follow items (pose and tracking only, no item clips)")
     p.add_argument("--no-item-models", dest="item_models", action="store_false",
-                   help="follow items by the hand only, without YOLOE / SAM 2 / VitTrack "
+                   help="follow items by the hand only, without YOLOE / VitTrack "
                         "(tracking/item_models; weights in --model-dir)")
     p.add_argument("--item-keep", type=float, default=120.0,
-                   help="seconds an item stays drawn after it was put down (its way only 15 s)")
+                   help="seconds an item stays drawn after it was put down (as a numbered dot)")
+    p.add_argument("--no-log-positions", dest="log_positions", action="store_false",
+                   help="do not write where each item in hand is, every frame, to "
+                        "<data-dir>/positions/<day>.csv")
+    p.add_argument("--item-path-keep", type=float, default=3.0,
+                   help="seconds an item's way stays drawn after it was put down / carried out")
     p.add_argument("--item-label", default="Item moved", help="label of an item clip")
+    p.add_argument("--reid-model", default="x0_25", choices=("x0_25", "x0_5", "x0_75", "x1_0"),
+                   help="width of the ReID model (OSNet-AIN): x0_25 is the lightest, x1_0 tells people "
+                        "dressed alike apart a little better")
+    p.add_argument("--debug-identity", action="store_true",
+                   help="print every decision about who a new person is, and how close the looks were")
+    p.add_argument("--no-cross-camera", dest="cross_camera", action="store_false",
+                   help="ids per camera: no ReID (tracking/reid_model), an item carried into another "
+                        "camera's picture is not followed there, one clip per camera")
     p.add_argument("--debug-timing", action="store_true",
                    help="every 5 s per camera: fps and the median / max ms of each step "
                         "(engine = pose + tracking, items = item following, jpeg)")
@@ -515,12 +543,21 @@ async def main():
                         "(~150 ms a look, ~4 a second per camera) runs out of it first")
     p.add_argument("--keep-days", type=int, default=30,
                    help="delete clips older than this (confirmed ones stay); 0 = keep all")
-    a = p.parse_args()
+    a = p.parse_args(argv)
 
     a.model_dir = os.path.abspath(a.model_dir)
     a.yolo_weights = a.yolo_weights or os.path.join(a.model_dir, "yolov8n-pose.pt")
+    if a.pose_trt:
+        engine_file = os.path.splitext(a.yolo_weights)[0] + ".engine"
+        if not os.path.isfile(engine_file):
+            raise SystemExit(f"--pose-trt: no {engine_file}; build it with tools/export_trt.py (server stopped)")
+        a.yolo_weights = engine_file
     a.quantize = 16 if a.device.startswith("cuda") else None  # FP16 pose inference on GPU
+    return a
 
+
+def load_models(a):
+    """The pose engine and, unless --no-follow, the item following's models, warmed up."""
     if a.follow:
         try:
             following.load()
@@ -530,18 +567,28 @@ async def main():
     if a.follow and a.item_models:
         following.preload_vision()
     if a.follow:
-        following.preload_actions()
         following.preload_hands()
+        if a.cross_camera:
+            following.preload_reid()
+
+
+async def main():
+    a = parse_args()
+    load_models(a)
     os.makedirs(a.data_dir, exist_ok=True)
+    following.load_identities()          # everyone keeps their id across a restart
     hub = Hub(CameraStore(a.data_dir, a.max_cameras), ClipStore(a.data_dir))
 
     print(f"pose: {a.yolo_weights}  device={a.device}  camera_fps={a.camera_fps}")
     if a.follow:
         print(f"items: followed anywhere in the picture, kept {a.item_keep:.0f}s; "
-              "picks / put-downs: VideoMAE-SSv2 + Hands23; item boxes: "
-              + ("YOLOE-11s-pf + SAM 2.1-t + VitTrack" if a.item_models else "off, by the hand only"))
+              "picks / put-downs: Hands23; item boxes: "
+              + ("YOLOE-11s-pf + VitTrack" if a.item_models else "off, by the hand only"))
     else:
         print("items: not followed")
+    if a.follow:
+        print("across cameras: " + ("one id per person (ReID OSNet-AIN) and per item; an item's journey "
+                                    "is one clip" if a.cross_camera else "off, ids per camera"))
     print(f"data: {a.data_dir}")
     if a.host not in ("127.0.0.1", "localhost", "::1"):
         print("WARNING: no sign-in yet; anyone on the network can change cameras and delete clips")
@@ -557,15 +604,24 @@ async def main():
             await asyncio.sleep(RETENTION_EVERY_S)
             await hub.expire_clips(a.keep_days)
 
+    async def remember():
+        while True:
+            await asyncio.sleep(IDENTITIES_EVERY_S)
+            await asyncio.to_thread(following.save_identities)
+
     keeper = asyncio.create_task(retention())
+    rememberer = asyncio.create_task(remember())
     print(f"listening ws://{a.host}:{a.port}")
     try:
         async with websockets.serve(make_handler(hub), a.host, a.port, max_size=None):
             await asyncio.Future()
     finally:
         keeper.cancel()
+        rememberer.cancel()
         await hub.sensors.stop()
         await hub.stop_all()     # clips being recorded are written out
+        following.save_identities()
+        positions.close_all()
 
 
 if __name__ == "__main__":

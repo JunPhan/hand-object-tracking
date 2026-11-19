@@ -11,7 +11,9 @@ export interface DetectionBox {
   x2: number;
   y2: number;
   conf: number; // person detection confidence
-  trackId: number;
+  // The person's id, the same on every camera the server runs; null for a moment while the
+  // server is still telling who a newly seen person is (back-end/tracking/identity.py).
+  trackId: number | null;
   keypoints: [number, number, number][]; // 17 COCO keypoints: normalized x, y + confidence
 }
 

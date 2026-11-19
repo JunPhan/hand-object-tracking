@@ -5,7 +5,7 @@ One inference thread owns the GPU. Each round it takes the newest frame of
 every source that has one waiting (server-read cameras, test connections),
 runs YOLOv8-pose on all of them in ONE batch and tracks each source with its
 own ByteTrack (track ids never mix between cameras). What the people do with
-their hands is following's business (tracking/: VideoMAE, Hands23, the item
+their hands is following's business (tracking/: Hands23, the item
 models), run per camera after this.
 
 Batching keeps pose cheap on a laptop GPU (RTX 4050, measured with four frames;
@@ -37,7 +37,7 @@ class Models:
         from ultralytics.utils.checks import check_yaml
 
         self.device = a.device
-        self.pose = YOLO(a.yolo_weights)
+        self.pose = YOLO(a.yolo_weights, task="pose")    # .pt, or a TensorRT .engine (--pose-trt)
         self._stream = None          # high-priority CUDA stream for the pose model (see detect)
         self._tracker_cls = BYTETracker
         self._tracker_cfg = IterableSimpleNamespace(**YAML.load(check_yaml("bytetrack.yaml")))

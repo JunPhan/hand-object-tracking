@@ -6,6 +6,7 @@ import type { Camera, Clip } from '../../domain/types';
 import { useCan } from '../auth/authContext';
 import { useCameraRegistry } from '../cameras/cameraRegistryContext';
 import { useClipLibrary } from '../clips/clipLibraryContext';
+import { clipShowsCamera } from '../clips/clipFilters';
 import { CameraTile } from './components/CameraTile';
 import { ClipList } from './components/ClipList';
 import { ClipPlayerDialog } from './components/ClipPlayerDialog';
@@ -114,7 +115,7 @@ export function LiveMonitorPage() {
       </div>
     );
   } else {
-    const cameraClips = library.clips.filter((c) => c.cameraId === focused.id);
+    const cameraClips = library.clips.filter((c) => clipShowsCamera(c, focused.id));
     body = (
       <div className="flex h-full flex-col md:flex-row">
         <div className="flex min-h-0 flex-1 flex-col p-4">

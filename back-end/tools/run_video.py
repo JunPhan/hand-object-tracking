@@ -93,18 +93,16 @@ class Runner:
         self.a = a
         self.bt = self.models.new_tracker()
         vision = None
-        if getattr(a, "item_models", True):      # YOLOE + SAM 2 + VitTrack see the item itself
+        if getattr(a, "item_models", True):      # YOLOE + VitTrack see the item itself
             from tracking import item_models
             vision = item_models.shared(device=engine.cfg.device)
-        from tracking import action_model                      # VideoMAE-SSv2 says when a hand picks / puts down
-        actions = action_model.ActionWatch(action_model.shared(engine.cfg.device))
         hands = None
-        if actions is not None:                  # Hands23 (hand_model), inline: the same result every run
+        if getattr(a, "hands", True):            # Hands23 (hand_model), inline: the same result every run
             from tracking import hand_model
             model = hand_model.shared(engine.cfg.device)
             if model.ready():
                 hands = hand_model.HandsFeed(model, sync=True)
-        self.tracker = item_tracker.ItemTracker(vision=vision, actions=actions, hands=hands)
+        self.tracker = item_tracker.ItemTracker(vision=vision, hands=hands)
         self.n = 0
         self.stab = Stabilizer() if getattr(a, "stabilize", False) else None
 
@@ -181,7 +179,7 @@ def main():
     ap.add_argument("--conf", type=float, default=0.4)
     ap.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--no-item-models", dest="item_models", action="store_false",
-                    help="follow items by the hand only (no YOLOE / SAM 2 / VitTrack)")
+                    help="follow items by the hand only (no YOLOE / VitTrack)")
     ap.add_argument("--stabilize", action="store_true",
                     help="camera moves (handheld): align every frame to the first")
     ap.add_argument("--no-video", action="store_true")
@@ -233,10 +231,6 @@ def main():
     for ev in run.finish(idx / src_fps):             # still in frame at the end
         log.write(json.dumps(ev) + "\n")
     log.close()
-    if tracker.actions is not None:                    # every judgement of the action model, for tuning
-        with open(os.path.join(a.out, base + ".actions.jsonl"), "w", encoding="utf-8") as f:
-            for row in tracker.actions.trace:
-                f.write(json.dumps(row) + "\n")
     if writer is not None:
         writer.release()
 

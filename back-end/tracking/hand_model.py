@@ -263,19 +263,25 @@ class HoldWatch:
         for rt, hands in results:
             frame_people = min(self.poses, key=lambda e: abs(e[0] - rt))[1] if self.poses else []
             torsos = {key: torso for key, _, torso, _ in frame_people}
-            seen = {key: None for key in torsos}
+            # A person counts as "not holding" in this look only when one of their
+            # hands is seen without an object. No hand of theirs seen at all (the
+            # body hides it, the object with it) says nothing: an item carried
+            # out of sight is still held, not put down.
+            seen = {}
             for h in hands:
-                if not (h.held and h.obj_score >= p.obj_score and h.obj_box is not None):
-                    continue
                 who = self._owner(h, frame_people)
                 if who is None:
                     continue
                 key, side = who
+                seen.setdefault(key, None)
+                if not (h.held and h.obj_score >= p.obj_score and h.obj_box is not None):
+                    continue
                 b = h.obj_box
                 if seen.get(key) is None or h.obj_score > seen[key][3]:
                     seen[key] = (((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), side, b, h.obj_score)
             for key, got in seen.items():
-                events += self._look(rt, key, got, torsos.get(key))
+                if key in torsos:
+                    events += self._look(rt, key, got, torsos.get(key))
         for key, st in self.state.items():          # put-downs that waited long enough
             if st.off_at is not None and not st.on and t - st.off_at[0] > p.merge_s:
                 events.append(self._put(key, st))

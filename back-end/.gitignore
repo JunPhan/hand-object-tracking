@@ -18,9 +18,15 @@ __pycache__/
 # Weights ultralytics downloads into the working directory (the real copy is model/yolov8n-pose.pt)
 /yolov8n-pose.pt
 # Item models (tracking/item_models): downloaded on first use, too big for the repo
-model/sam2*.pt
 model/yoloe-*.pt
+# weights of models no longer used (SAM 2.1, removed 2026-11-19) may still lie in model/
+model/sam2*.pt
 model/vittrack.onnx
+# ReID (tracking/reid_model): downloaded on first use, checked by SHA-256
+model/osnet_ain_*.pt
+# TensorRT engines (tools/export_trt.py): built for this GPU and TensorRT version only
+model/*.engine
+model/yolov8n-pose.onnx
 model/*.part
 # Cloned third-party code and weights (detectron2, hands23_detector): not ours to commit
 third_party/

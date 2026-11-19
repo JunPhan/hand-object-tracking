@@ -2,7 +2,7 @@
 follow.py — follow an item from the moment it is picked up to where it is
 put down, and draw the way it went.
 
-Once a pick is seen (item_tracker.py: VideoMAE or Hands23), the item is where
+Once a pick is seen (item_tracker.py: Hands23 sees an object held), the item is where
 the hand model sees it held (held_at), else where its box is (item_models),
 else wherever the hand that took it is: the hand's tip (the wrist pushed a
 little past it, along the forearm).
@@ -23,13 +23,24 @@ person covers it (skeleton.person_mask), so a crop taken while a hand is
 over a spot shows the spot as it was before the hand came.
 
 The other end of a path: carried out of the picture with the person ("gone").
+While the item is hidden (behind the body, in a bag) it is still followed, by
+the hand; but carried out, its way ends where the item itself was last seen
+(the hand model saw it, or its box): the hand's last steps to the edge of the
+picture, the item unseen, are cut off.
 
-With models (item_models: YOLOE finds the item by the hand, SAM 2 tightens
-its box, VitTrack follows it), the path is the item's own box centre, and a
+With models (item_models: YOLOE finds the item by the hand, VitTrack follows
+it), the path is the item's own box centre, and a
 put-down is: the box stops, the hand leaves it, and the pixels in it are
 static foreground of a dual background (Porikli et al. 2008: unlike a slow
 background, already part of a fast one). The hand-only rule above stays as
 the fallback whenever no box is being tracked.
+
+VitTrack is anchored on the hand model: every time Hands23 sees the object in
+the hand, the tracker starts again on that box (a tracker left to itself
+drifts onto the shelf or the desk behind when the item turns or is hidden).
+Between its looks (~4 a second) VitTrack carries the box frame by frame, and
+when the hand model loses the item VitTrack goes on from a box that was
+right moments ago; YOLOE looks only when neither has it.
 """
 
 import time
@@ -72,7 +83,7 @@ class Params:
     simplify: float = 0.06      # paths sent are simplified to this tolerance (torso lengths)
     max_points: int = 600       # per path, oldest thinned out
     keep_s: float = 120.0       # an ended item stays drawn this long (where it ended) ...
-    path_keep_s: float = 15.0   # ... its way only this long: then just a numbered dot where it lies
+    path_keep_s: float = 3.0    # ... its way only this long: then just a numbered dot where it lies
     # with models (item_models)
     find_every: float = 1.0     # s between tries to find the item by the hand
     find_async: bool = False    # look for it on a worker thread (the server: YOLOE takes 30-300 ms
@@ -100,6 +111,8 @@ class Params:
     held_s: float = 2.5         # a place from the hand model (Hands23, held_at) this recent is the path;
                                 # the hand tip, VitTrack and the stillness rule wait meanwhile (it also
                                 # covers the wait before a put-down is final, hand_model merge_s)
+    held_lag_s: float = 0.5     # meanwhile, the hand model not seeing the item for this long and no box
+                                # following it: the hand that holds it is the path
 
 
 @dataclass
@@ -149,6 +162,7 @@ class Trail:
     # with the hand model (hand_model, Hands23): the object seen held in the hand
     held: tuple | None = None   # (t, x, y, box) of its newest look
     held_used: float = -1e9     # the newest look already on the path
+    seen_at: tuple | None = None  # (t, x, y): the item itself last seen (Hands23 or its box)
 
     @property
     def active(self):
@@ -290,6 +304,21 @@ class Follower:
         tr.tracker = None
         return tr
 
+    def reopen(self, t, tr, person, side, point):
+        """An item carried out of the picture is back in it, in `person`'s hand:
+        its way goes on from where it was last seen (the same line, the same
+        place it was taken from)."""
+        tr.state, tr.t_end, tr.end = "held", None, None
+        tr.person, tr.person_gone, tr.t_gone, tr.hand_away_since = person, False, None, None
+        tr.tracker = tr.box = tr.finding = None
+        tr.misses, tr.box_still, tr.far_since, tr.jumps = 0, None, None, 0
+        tr.spot, tr.spots, tr.still = None, [], None
+        tr.recent.clear()
+        tr.smooth_at, tr.last_tip, tr.next_find = None, t, 0.0
+        tr.item.hand, tr.item.held_side = side, None
+        tr.path.append((t, float(point[0]), float(point[1])))
+        return tr
+
     def person_left(self, t, person):
         """The person is gone from the picture: what they still carry goes with
         them, unless a spot they just left turns out to hold it."""
@@ -324,21 +353,35 @@ class Follower:
                     break
             if ended and ended[-1][0] is tr:
                 continue
+            got = seen.get(id(tr.person))
+            side = getattr(it, "held_side", None) or it.hand
+            tip = hand_tip(got[0], side) if got is not None else None
             if tr.held_recent(t, self.p.held_s):
                 # the hand model sees it held: its place is the path; put-downs come
-                # from the hand model and the action model, not from the hand standing still
+                # from the hand model, not from the hand standing still
                 if tr.held[0] > tr.held_used:
                     tr.held_used = tr.held[0]
                     self._add(tr, tr.held[0], tr.held[1], tr.held[2], tr.torso)
-                    tr.box, tr.tracker = tr.held[3], None
+                    tr.box, tr.tracker, tr.finding = tr.held[3], None, None
+                    tr.seen_at = tr.held[:3]
+                    if self.vision is not None and img_bgr is not None and tr.held[3] is not None:
+                        t0 = time.perf_counter()     # VitTrack starts again on what Hands23 saw
+                        tr.tracker, tr.misses = self.vision.tracker(img_bgr, tr.held[3]), 0
+                        self._ms("vittrack", t0)
+                elif tr.tracker is not None and img_bgr is not None:
+                    self._between_looks(t, tr, img_bgr)
+                if (tr.tracker is None and tip is not None and t - tr.held[0] > self.p.held_lag_s
+                        and tr.held_used == tr.held[0]):
+                    # the hand model has not seen it for a moment and no box follows it:
+                    # it is in the hand that holds it (a put-down the hand model sees
+                    # later cuts the way back to when it was let go)
+                    tr.torso = got[1]
+                    self._add(tr, t, tip[0], tip[1], got[1])
                 tr.last_tip = t
                 if tr.spot is not None:
                     self._leave(t, tr)
                 tr.spots = []
                 continue
-            got = seen.get(id(tr.person))
-            side = getattr(it, "held_side", None) or it.hand
-            tip = hand_tip(got[0], side) if got is not None else None
             # 2. with models: the item's own box, and a put-down seen on it
             if self.vision is not None and img_bgr is not None:
                 where = self._follow_box(t, tr, img_bgr, covered, tip, got[1] if got is not None else tr.torso,
@@ -358,8 +401,9 @@ class Follower:
                     tr.person_gone, tr.t_gone, tr.hand_away_since = False, None, None
                     self.reattached.append((tr, old))
                     continue
-                if tr.box is not None:       # no one, but the model still sees the item
-                    self._add(tr, t, *_center(tr.box), tr.torso)
+                # no one there: the way does not go on. A box still kept is only watched
+                # for a put-down just before they left (still_box below), never drawn:
+                # a tracker left alone drifts onto the shelf behind
                 waiting = t - tr.t_gone < self.p.reattach_s
                 still_box = tr.box is not None and tr.box_still is not None and t - tr.t_gone < self.p.gone_wait
                 if not tr.spots and not waiting and not still_box:
@@ -400,11 +444,47 @@ class Follower:
             self._stillness(t, tr, img_lab, tip, torso)
 
         for tr, how, point in ended:
+            if how == "gone" and self._back_to_seen(tr):
+                point = None             # its way ends where it was last seen (the path's end now)
             self.finish(t, tr.item, how, point)
         self.trails = [tr for tr in self.trails if tr.active or t - tr.t_end <= self.p.keep_s]
         return ended
 
     # ------------------------------------------------------------------ inside
+    def _between_looks(self, t, tr, img_bgr):
+        """Between two looks of the hand model: VitTrack (started on its last
+        box) carries the item's box this frame. A box that left the object the
+        hand model saw is dropped until its next look."""
+        t0 = time.perf_counter()
+        got = self.vision.step(tr.tracker, img_bgr)
+        self._ms("vittrack", t0)
+        if got is None:
+            tr.misses += 1
+            if tr.misses >= self.p.lost_frames:
+                tr.tracker = None
+            return
+        box = got[0]
+        c = _center(box)
+        if np.hypot(c[0] - tr.held[1], c[1] - tr.held[2]) > self.p.near_hand * tr.torso:
+            tr.tracker = None            # drifted off the object: wait for the hand model
+            return
+        tr.box, tr.misses = box, 0
+        tr.seen_at = (t, *c)
+        self._add(tr, t, c[0], c[1], tr.torso)
+
+    @staticmethod
+    def _back_to_seen(tr):
+        """Carried out: cut the way back to where the item itself was last seen
+        (the rest is the hand walking off with it unseen). -> cut or not."""
+        if tr.seen_at is None or not tr.path:
+            return False
+        ts, x, y = tr.seen_at
+        kept = [q for q in tr.path if q[0] <= ts + 1e-6]
+        if not kept or kept[-1][1:] != (x, y):
+            kept.append((ts, float(x), float(y)))
+        tr.path = kept
+        return True
+
     def _where(self, tr):
         """The item's place for a handover: the end of its way, or its box when the
         two agree (a box that wandered off must not hand the item to a stranger)."""
@@ -484,6 +564,7 @@ class Follower:
                 # frames carry it to where the item is now
                 tr.tracker = v.tracker(at, box)
                 tr.box, tr.misses = box, 0
+                tr.seen_at = (t, *_center(box))
                 tr.box_still, tr.hand_away_since = (t, *_center(box)), None
                 if tr.tracker is None:      # no tracker: a box for this frame only
                     tr.box = None
@@ -504,6 +585,7 @@ class Follower:
                 tr.tracker, tr.box, tr.next_find = None, None, t
             return None
         tr.box, tr.misses = box, 0
+        tr.seen_at = (t, *_center(box))
         c = _center(box)
         if tip is not None and np.hypot(c[0] - tip[0], c[1] - tip[1]) > p.near_hand * torso:
             tr.far_since = tr.far_since or t
@@ -528,13 +610,7 @@ class Follower:
             tr.tracker, tr.box, tr.label, tr.next_find = None, None, None, t + p.find_every
             return None
         if settled and self.static_frac(box, covered) >= p.static_frac:
-            t0 = time.perf_counter()
-            seg = v.segment(img_bgr, box, full=img_full)
-            self._ms("sam", t0)
-            if seg is not None:
-                tr.box = seg[0]
-                return seg[1]
-            return c
+            return c                     # it lies there: the box's centre
         return None
 
     def _ms(self, name, t0):
@@ -670,9 +746,14 @@ class Follower:
                 "path": [[round(x / w, 4), round(y / h, 4)] for _, x, y in pts],
                 "end": None if tr.end is None else [round(tr.end[0] / w, 4), round(tr.end[1] / h, 4)],
                 # with models: the item's box (now, or where it ended), and YOLOE's name for it
-                "box": None if tr.box is None else [round(tr.box[0] / w, 4), round(tr.box[1] / h, 4),
-                                                    round(tr.box[2] / w, 4), round(tr.box[3] / h, 4)],
+                "box": None if tr.box is None or (tr.active and tr.person_gone)
+                else [round(tr.box[0] / w, 4), round(tr.box[1] / h, 4),
+                      round(tr.box[2] / w, 4), round(tr.box[3] / h, 4)],
                 "label": tr.label,
+                # across cameras (identity): carried into this picture from that camera; its
+                # way ended in that camera (put down there while this one still saw it held)
+                "from": getattr(tr.item, "came_from", None),
+                "endedIn": getattr(tr.item, "ended_in", None),
             })
         return out
 

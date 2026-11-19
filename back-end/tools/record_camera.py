@@ -5,12 +5,19 @@ to replay later through the item follower offline:
     python tools/record_camera.py "Camera 3" --seconds 180
     python tools/run_video.py data/recordings/<file>.mp4
 
+Several cameras at once, on one clock (tools/run_cameras.py replays them
+together: ids and items across cameras):
+
+    python tools/record_camera.py "Camera 1" "Camera 2" --seconds 180
+
 The camera is looked up by name or id in data/cameras.json (its RTSP URL or
 usb:N). An RTSP camera can be recorded while the server watches it; a USB
 camera cannot (only one program may open it), so stop the server first.
 Files go to data/recordings/ (git-ignored with the rest of data/: they show
 real people), named <camera id>_<YYYYmmdd_HHMMSS>.mp4, H.264 at the camera's
-own size and --fps.
+own size and --fps, each frame at the time it was read (a camera that sends
+fewer frames does not make the video run fast), and <...>.json with the time
+of the first frame, to line recordings of several cameras up.
 """
 
 import argparse
@@ -18,6 +25,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from fractions import Fraction
 
@@ -51,7 +59,7 @@ def open_source(url):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("camera", help="camera name or id, as in data/cameras.json")
+    ap.add_argument("camera", nargs="+", help="camera name(s) or id(s), as in data/cameras.json")
     ap.add_argument("--seconds", type=float, default=120)
     ap.add_argument("--fps", type=float, default=15, help="frames per second written (the server analyses 15)")
     ap.add_argument("--stream", type=int, choices=(1, 2),
@@ -59,13 +67,32 @@ def main():
                          "serves its main stream (1) to few viewers at once; the sub stream (2) is "
                          "smaller but free while the server reads stream1")
     ap.add_argument("--data-dir", default=os.path.join(BACK_END, "data"))
-    ap.add_argument("--out", help="output file (default: <data-dir>/recordings/<id>_<time>.mp4)")
+    ap.add_argument("--out", help="output file, one camera only (default: <data-dir>/recordings/<id>_<time>.mp4)")
     a = ap.parse_args()
+    if a.out and len(a.camera) > 1:
+        ap.error("--out is for one camera")
 
-    cam = find_camera(a.data_dir, a.camera)
-    out = a.out or os.path.join(a.data_dir, "recordings",
-                                f"{cam['id']}_{time.strftime('%Y%m%d_%H%M%S')}.mp4")
-    os.makedirs(os.path.dirname(out), exist_ok=True)
+    cams = [find_camera(a.data_dir, c) for c in a.camera]
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    stop = threading.Event()
+    threads = []
+    for cam in cams:
+        out = a.out or os.path.join(a.data_dir, "recordings", f"{cam['id']}_{stamp}.mp4")
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        th = threading.Thread(target=record, args=(cam, out, a, stop), daemon=True)
+        th.start()
+        threads.append(th)
+    try:
+        while any(th.is_alive() for th in threads):
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        print("stopped", file=sys.stderr)
+        stop.set()
+        for th in threads:
+            th.join()
+
+
+def record(cam, out, a, stop):
     url = cam["url"]
     if a.stream and re.search(r"/stream\d$", url):
         url = re.sub(r"/stream\d$", f"/stream{a.stream}", url)
@@ -77,21 +104,22 @@ def main():
         cap.release()
         time.sleep(3)
     else:
-        raise SystemExit(f"cannot open {cam.get('name')}: "
-                         + ("a USB camera is busy while the server runs; stop the server first" if usb
-                            else "the camera refused the stream (too many viewers: the server, the Tapo "
-                                 "app? try --stream 2)"))
+        print(f"cannot open {cam.get('name')}: "
+              + ("a USB camera is busy while the server runs; stop the server first" if usb
+                 else "the camera refused the stream (too many viewers: the server, the Tapo "
+                      "app? try --stream 2)"), file=sys.stderr)
+        return
 
     container = stream = None
-    gap, t0, next_t, n = 1.0 / a.fps, time.time(), 0.0, 0
+    gap, t0, next_t, n, first, last_pts = 1.0 / a.fps, time.time(), 0.0, 0, None, -1
     try:
-        while time.time() - t0 < a.seconds:
+        while time.time() - t0 < a.seconds and not stop.is_set():
             ok, frame = cap.read()
             if not ok:
-                print("the camera stopped sending; keeping what was recorded", file=sys.stderr)
+                print(f"{cam.get('name')} stopped sending; keeping what was recorded", file=sys.stderr)
                 break
-            now = time.time() - t0
-            if now < next_t:                 # faster than --fps: drop
+            now = time.time()
+            if now - t0 < next_t:            # faster than --fps: drop
                 continue
             next_t += gap
             if container is None:
@@ -100,21 +128,26 @@ def main():
                 stream = container.add_stream("libx264", rate=Fraction(round(a.fps * 1000), 1000))
                 stream.width, stream.height, stream.pix_fmt = w - w % 2, h - h % 2, "yuv420p"
                 stream.options = {"crf": "18", "preset": "veryfast"}
+                first = now
+                with open(os.path.splitext(out)[0] + ".json", "w", encoding="utf-8") as f:
+                    json.dump({"camera": cam.get("name"), "cameraId": cam.get("id"), "startedAt": first,
+                               "fps": a.fps}, f)
                 print(f"recording {cam.get('name')} {w}x{h} at {a.fps:g} fps for {a.seconds:g} s -> {out}",
                       flush=True)
+            pts = max(last_pts + 1, int(round((now - first) * a.fps)))   # when it was read
+            last_pts = pts
             vf = av.VideoFrame.from_ndarray(frame[:stream.height, :stream.width], format="bgr24")
+            vf.pts = pts
             for packet in stream.encode(vf):
                 container.mux(packet)
             n += 1
-    except KeyboardInterrupt:
-        print("stopped", file=sys.stderr)
     finally:
         cap.release()
         if container is not None:
             for packet in stream.encode():
                 container.mux(packet)
             container.close()
-    print(f"saved {n} frames ({n / a.fps:.0f} s) to {out}")
+    print(f"{cam.get('name')}: saved {n} frames ({0 if first is None else time.time() - first:.0f} s) to {out}")
 
 
 if __name__ == "__main__":

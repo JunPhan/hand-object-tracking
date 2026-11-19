@@ -53,8 +53,8 @@ export type ClipReview = 'pending' | 'confirmed' | 'false_alarm';
 export type ItemState = 'held' | 'placed' | 'returned' | 'paid' | 'gone' | 'lost';
 
 export interface TrackedItem {
-  id: number;
-  trackId: number; // the person who took it
+  id: number; // the same on every camera
+  trackId: number | null; // the person who holds / took it (null: not told yet who they are)
   state: ItemState;
   certain: boolean; // a model saw the pick (else: inferred, e.g. from a put-down)
   pickT: number; // server clock, seconds
@@ -65,18 +65,33 @@ export interface TrackedItem {
   // (now while held, or where it lies), and the detector's name for it, a guess.
   box?: [number, number, number, number] | null;
   label?: string | null;
+  // Across cameras: carried into this picture from that camera; its way ended in that camera
+  // (put down there while this one still saw it in hand).
+  from?: string | null;
+  endedIn?: string | null;
 }
 
 // An item whose way a clip shows; offsets from the clip's start.
 export interface ClipItem {
   id: number;
-  trackId: number;
+  trackId: number | null;
   state: ItemState;
   certain: boolean;
   pickOffsetMs: number;
   endOffsetMs: number | null; // null: still held when the clip ended
   path: [number, number][];
   end: [number, number] | null;
+  cameraId?: string; // a journey clip: the camera where its way ended (path, end are in its picture) ...
+  pickCameraId?: string; // ... and the one that saw it taken
+  from?: string | null;
+  endedIn?: string | null;
+}
+
+// A journey clip shows this camera from offsetMs on (until the next part).
+export interface ClipPart {
+  cameraId: string;
+  cameraName: string;
+  offsetMs: number;
 }
 
 // One clip the server saved: an item's way (trigger "item", from a moment
@@ -99,6 +114,10 @@ export interface Clip {
   items?: ClipItem[]; // items whose way the clip shows (trigger 'item'; path drawn on the video)
   sensorName?: string | null; // a linked sensor that fired during / started it
   description?: string; // e.g. "Món 1 (người #4): lấy lúc 0:01, đặt lại lúc 0:07"
+  // An item carried from one camera's picture into another's: one clip of its whole journey,
+  // cut from camera to camera. cameraId / cameraName are then the first camera shown.
+  cameraIds?: string[];
+  parts?: ClipPart[];
 }
 
 export type NewClip = Omit<Clip, 'id' | 'review' | 'reviewedBy' | 'reviewedAt'>;
