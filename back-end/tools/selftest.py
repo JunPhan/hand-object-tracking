@@ -30,6 +30,7 @@ Across cameras (tracking/identity, made-up ReID looks):
   a half-seen person as close to two look-alikes -> the one in another camera now
   two items in hand in each of two cameras    -> matched by their colours
   saved and read back (a restart)             -> the same ids, item ids go on
+Notifications (nvr/notify, a stand-in Telegram): after hours, carried out, the review buttons
 """
 
 import os
@@ -327,7 +328,82 @@ def main():
                          f"taken from x {None if start is None else round(start[0])} still, "
                          f"{'held' if tr is not None and tr.active else 'ended'})")
     ok = across_cameras(ok)
+    ok = notifications(ok)
     raise SystemExit(0 if ok else 1)
+
+
+def notifications(ok):
+    """nvr/notify against a stand-in Telegram (nothing leaves the machine)."""
+    import asyncio
+    import tempfile
+    import time
+    import types
+
+    from nvr import notify
+
+    sent = []
+
+    class FakeTelegram:
+        def __init__(self, token):
+            pass
+
+        def call(self, method, files=None, timeout=20, **p):
+            if method == "getMe":
+                return {"username": "lab_bot"}
+            if method == "getUpdates":
+                time.sleep(0.1)
+                return []
+            sent.append({"method": method, "chat": str(p.get("chat_id")), "text": p.get("text") or p.get("caption"),
+                         "file": bool(files), "silent": p.get("disable_notification"),
+                         "buttons": bool(p.get("reply_markup"))})
+            return {}
+
+    real = notify.Telegram
+    notify.Telegram = FakeTelegram
+    os.environ["TELEGRAM_BOT_TOKEN"] = "0:test"
+    tmp = tempfile.mkdtemp()
+    cams = {"c1": {"id": "c1", "name": "Cam 1"}}
+    reviews = []
+    clip = {"id": "k1", "cameraId": "c1", "cameraName": "Cam 1", "startedAt": int(time.time() * 1000),
+            "review": "pending", "items": [{"id": 7, "trackId": 3, "state": "gone", "pickOffsetMs": 1000,
+                                             "endOffsetMs": 2000, "path": [[0.1, 0.1]], "end": None}]}
+    hub = types.SimpleNamespace(
+        cameras=types.SimpleNamespace(all=lambda: list(cams.values()), get=cams.get),
+        clips=types.SimpleNamespace(all=lambda: [clip], get=lambda cid: clip, file_path=lambda c: None,
+                                    review=lambda cid, r, by: reviews.append((cid, r, by)) or clip),
+        workers={}, broadcast=lambda m: None)
+    worker = types.SimpleNamespace(id="c1", camera=cams["c1"], ring=[])
+
+    async def scene():
+        n = notify.Notifier(hub, tmp, tmp)
+        n.save({"enabled": True, "afterHours": {"from": "00:00", "to": "23:59"}, "cooldownMinutes": 5,
+                "recipients": [{"name": "Admin", "chatId": "11", "kinds": list(notify.KINDS)},
+                               {"name": "Group", "chatId": "-22", "kinds": ["gone"], "images": False,
+                                "quietFrom": "00:00", "quietTo": "23:59"}]})
+        n.start()
+        t = time.time()
+        n.on_item_events(worker, t, [{"type": "pick", "item": 5, "person": 2}], b"", [])
+        n.on_item_events(worker, t, [{"type": "pick", "item": 6, "person": 2}], b"", [])
+        n.on_broadcast({"type": "clip_saved", "clip": clip})
+        n.on_broadcast({"type": "clip_saved", "clip": clip})
+        await n.queue.join()
+        await n._update({"callback_query": {"id": "q", "data": "rv:k1:f", "from": {"username": "an"},
+                                            "message": {"chat": {"id": 11}, "message_id": 1}}})
+        await n._update({"callback_query": {"id": "q", "data": "rv:k1:c", "from": {"username": "x"},
+                                            "message": {"chat": {"id": 99}, "message_id": 1}}})
+        await n.stop()
+
+    asyncio.run(scene())
+    notify.Telegram = real
+    after = [m for m in sent if m["text"] and "ngoài giờ" in m["text"]]
+    gone = [m for m in sent if m["text"] and "ra khỏi mọi camera" in m["text"]]
+    group = [m for m in gone if m["chat"] == "-22"]
+    good = (len(after) == 1 and len(gone) == 2 and all(m["buttons"] for m in gone)
+            and group and group[0]["silent"] and not group[0]["file"]
+            and reviews == [("k1", "false_alarm", "telegram:an")])
+    return check(ok, good, f"notifications: a pick after hours -> 1 message (the second held back: {len(after)}); "
+                           f"an item carried out -> once to each, with Correct / Wrong ({len(gone)}), the group "
+                           f"silent and text only; Wrong pressed -> {reviews}; a stranger's press refused")
 
 
 def across_cameras(ok):

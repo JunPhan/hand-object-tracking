@@ -7,8 +7,11 @@ Each enabled camera gets a CameraWorker:
     run()                 caps the rate (--camera-fps), hands frames to the
                           shared GPU engine (engine), fans the picture and
                           its people out to whoever watches, keeps ~10 s of
-                          JPEG in a ring buffer
-    following             the item following (following) on each analysed
+                          JPEG in a ring buffer. A frame whose analysis
+                          fails is skipped (logged), never ends the camera.
+    _watch()              tells the browser why a live picture stopped moving:
+                          the camera went silent, or the analysis fell behind
+    following            the item following (following) on each analysed
                           frame, off the event loop
     clips                 an item's way (following's followed items): from a
                           moment before it was picked up until a moment after
@@ -30,20 +33,26 @@ import os
 import re
 import threading
 import time
+import traceback
 from collections import defaultdict, deque
 
 import av
 import cv2
 import numpy as np
 
-from nvr.store import USB_PATTERN, public_clip, redact
+from nvr.store import USB_PATTERN, encode_credentials, public_clip, redact
 from pose import engine
 from tracking import following
 
 DISPLAY_MAX_WIDTH = 960          # frames sent for display and kept for clips; the models use the original
 DISPLAY_JPEG_QUALITY = 80
 STATUS_FPS_EVERY_S = 2.0         # how often an fps-only status change goes out
-STALL_SECONDS = 4.0              # no frame this long while live -> "reconnecting"
+STALL_SECONDS = 4.0              # no analysed frame this long while live -> say why (watchdog)
+WATCH_EVERY_S = 1.0              # how often the watchdog looks
+OPEN_TIMEOUT_MS = 8000           # an RTSP handshake on Wi-Fi takes ~2.5 s; give it room
+READ_TIMEOUT_MS = 5000           # a stream silent this long is dropped and opened again
+                                 # (was 8 s: the tile then stayed black 10-20 s per drop)
+ERROR_LOG_EVERY_S = 30.0         # an analysis error repeating every frame is printed this often
 SENSOR_PREROLL_S = 3.0           # a sensor clip starts this long before the trigger
 RING_KEEP_S = 10.0               # pre-roll on hand: sensor clips, and an item clip reaching back to the pick
 QUIET_S = 4.0                    # a clip ends once nothing has happened in it for this long ...
@@ -99,7 +108,7 @@ class StreamSource:
     Reconnects by itself when the camera drops."""
 
     def __init__(self, url):
-        self.url = url
+        self.url = encode_credentials(url)   # a test connection's address comes as typed
         self.running = True
         self.cond = threading.Condition()
         self.frame, self.t, self.seq = None, 0.0, 0
@@ -112,8 +121,8 @@ class StreamSource:
             api = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY
             return cv2.VideoCapture(int(m.group(1)), api)
         return cv2.VideoCapture(self.url, cv2.CAP_FFMPEG,
-                                [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000,
-                                 cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000])
+                                [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, OPEN_TIMEOUT_MS,
+                                 cv2.CAP_PROP_READ_TIMEOUT_MSEC, READ_TIMEOUT_MS])
 
     def _run(self):
         while self.running:
@@ -297,7 +306,11 @@ class CameraWorker:
                        "width": None, "height": None, "recording": False, "lastFrameAt": None}
         self._fps_times = deque()
         self._fps_sent_at = 0.0
+        self.analysed_at = 0.0           # time.time() the last frame came out of the analysis
+        self._error_logged_at = 0.0
         self.task = asyncio.create_task(self.run())
+        self.task.add_done_callback(self._ended)
+        self.watchdog = asyncio.create_task(self._watch())
 
     # ------------------------------------------------------------ control
     def rename(self, camera):
@@ -305,11 +318,15 @@ class CameraWorker:
 
     async def stop(self):
         self.source.stop()
+        self.watchdog.cancel()
         self.task.cancel()
-        try:
-            await self.task
-        except asyncio.CancelledError:
-            pass
+        for task in (self.watchdog, self.task):
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001  already reported by _ended
+                pass
         if self.clip:                    # evidence already on tape is kept
             self._finish_clip()
         if self.finishing:
@@ -321,6 +338,38 @@ class CameraWorker:
         self.status.update(changes)
         if changed or force:
             self.hub.publish_status(self.id, dict(self.status))
+
+    async def _watch(self):
+        """While live, a picture that stops moving gets a reason: the camera went
+        silent (state connecting; the reader drops and reopens the stream after
+        READ_TIMEOUT_MS), or frames still arrive but the analysis is behind
+        (stays live, with the reason in `error`)."""
+        while True:
+            await asyncio.sleep(WATCH_EVERY_S)
+            now = time.time()
+            if self.status["state"] != "live" or now - self.analysed_at <= STALL_SECONDS:
+                continue
+            if now - self.source.t <= STALL_SECONDS:
+                self._set_status(error="The analysis is behind (GPU busy), so the picture lags.")
+            else:
+                self._set_status(state="connecting", fps=0.0,
+                                 error="The camera sent no picture for a few seconds. Waiting for it.")
+
+    def _ended(self, task):
+        """run() should only end by stop(); anything else is printed and the
+        camera started again, instead of a picture frozen until a restart."""
+        if task.cancelled() or task.exception() is None or not self.source.running:
+            return
+        e = task.exception()
+        print(f"[camera] {self.camera['name']} stopped: {e!r}; starting it again in 3 s")
+        traceback.print_exception(e)
+        self._set_status(state="error", error=f"The camera loop stopped ({e}). Starting it again.", fps=0.0)
+
+        def restart():
+            if self.source.running:
+                self.task = asyncio.create_task(self.run())
+                self.task.add_done_callback(self._ended)
+        asyncio.get_running_loop().call_later(3.0, restart)
 
     def _count_fps(self, t):
         self._fps_times.append(t)
@@ -345,10 +394,8 @@ class CameraWorker:
             seq, frame, t, error = await asyncio.to_thread(self.source.next, seen, 1.0)
             now = time.time()
             if seq == seen or frame is None:
-                if error:
+                if error:                # a silent live camera is _watch()'s to report
                     self._set_status(state="error", error=error, fps=0.0)
-                elif self.status["state"] == "live" and now - (self.status["lastFrameAt"] or 0) / 1000 > STALL_SECONDS:
-                    self._set_status(state="connecting", error="No picture for a few seconds, reconnecting.", fps=0.0)
                 if self.clip and now - self.clip["frames"][-1][0] > QUIET_S:
                     self._finish_clip()  # the camera went quiet mid-clip
                 continue
@@ -358,44 +405,58 @@ class CameraWorker:
             if len(recent) >= budget:
                 continue                 # over the fps cap this second: skip
             recent.append(t)
+            try:
+                await self._analyse(seq, frame, t, now, timing)
+            except Exception as e:  # noqa: BLE001  one bad frame must not end the camera
+                self._set_status(state="error", error=f"Analysing the picture failed: {e}", fps=0.0)
+                if time.time() - self._error_logged_at >= ERROR_LOG_EVERY_S:
+                    self._error_logged_at = time.time()
+                    print(f"[camera] {self.camera['name']}: analysis failed (frame skipped; "
+                          f"repeats are printed every {ERROR_LOG_EVERY_S:.0f} s)")
+                    traceback.print_exception(e)
+            if timing.get("engine") and time.time() - timing_from >= 5.0:
+                n, span = len(timing["engine"]), time.time() - timing_from
+                print(f"[timing] {self.session.sid} {frame.shape[1]}x{frame.shape[0]}: {n / span:.1f} fps; ms "
+                      + ", ".join(f"{k} {np.median(v):.0f} (max {np.max(v):.0f})" for k, v in timing.items()))
+                timing.clear()
+                timing_from = time.time()
 
-            t_a = time.perf_counter()
-            out = await asyncio.wrap_future(engine.engine.submit(self.session, t, frame))
-            if out is None:
-                continue
-            t_b = time.perf_counter()
-            if following.enabled():
-                await asyncio.to_thread(following.apply, self.session, t, frame, out, self.camera)
-            t_c = time.perf_counter()
-            jpeg = await asyncio.to_thread(display_jpeg, frame)
-            if getattr(engine.cfg, "debug_timing", False):
-                for k, v in (("engine", t_b - t_a), ("items", t_c - t_b), ("jpeg", time.perf_counter() - t_c),
-                             ("frame age", now - t)):
-                    timing[k].append(v * 1000)
-                for k, v in out.get("timing", {}).items():   # inside items (following)
-                    timing["  " + k].append(v)
-                if time.time() - timing_from >= 5.0 and timing["engine"]:
-                    n, span = len(timing["engine"]), time.time() - timing_from
-                    print(f"[timing] {self.session.sid} {frame.shape[1]}x{frame.shape[0]}: {n / span:.1f} fps; ms "
-                          + ", ".join(f"{k} {np.median(v):.0f} (max {np.max(v):.0f})" for k, v in timing.items()))
-                    timing.clear()
-                    timing_from = time.time()
-            h, w = frame.shape[:2]
-            if self.status["state"] != "live" or self.status["width"] != w:
-                self._set_status(state="live", error=None, width=w, height=h, lastFrameAt=int(t * 1000))
-            self._count_fps(t)
+    async def _analyse(self, seq, frame, t, now, timing):
+        """One frame: engine, item following, JPEG, clip, out to the viewers."""
+        t_a = time.perf_counter()
+        out = await asyncio.wrap_future(engine.engine.submit(self.session, t, frame))
+        if out is None:
+            return
+        t_b = time.perf_counter()
+        if following.enabled():
+            await asyncio.to_thread(following.apply, self.session, t, frame, out, self.camera)
+        t_c = time.perf_counter()
+        jpeg = await asyncio.to_thread(display_jpeg, frame)
+        if out.get("events"):
+            self.hub.on_item_events(self, t, out["events"], jpeg, out.get("items") or [])
+        if getattr(engine.cfg, "debug_timing", False):
+            for k, v in (("engine", t_b - t_a), ("items", t_c - t_b), ("jpeg", time.perf_counter() - t_c),
+                         ("frame age", now - t)):
+                timing[k].append(v * 1000)
+            for k, v in out.get("timing", {}).items():   # inside items (following)
+                timing["  " + k].append(v)
+        h, w = frame.shape[:2]
+        self.analysed_at = time.time()
+        if self.status["state"] != "live" or self.status["width"] != w or self.status["error"]:
+            self._set_status(state="live", error=None, width=w, height=h, lastFrameAt=int(t * 1000))
+        self._count_fps(t)
 
-            ts_ms = int(t * 1000)
-            items = out.get("items") or []
-            self.ring.append((t, jpeg, items))
-            keep = RING_KEEP_S
-            while self.ring and self.ring[0][0] < t - keep:
-                self.ring.popleft()
-            self._track_clip(t, jpeg, out)
+        ts_ms = int(t * 1000)
+        items = out.get("items") or []
+        self.ring.append((t, jpeg, items))
+        keep = RING_KEEP_S
+        while self.ring and self.ring[0][0] < t - keep:
+            self.ring.popleft()
+        self._track_clip(t, jpeg, out)
 
-            self.hub.publish_frame(self.id, {"type": "camera_frame", "cameraId": self.id,
-                                             "frameIndex": seq, "timestampMs": ts_ms,
-                                             "boxes": out["boxes"], "items": items}, jpeg)
+        self.hub.publish_frame(self.id, {"type": "camera_frame", "cameraId": self.id,
+                                         "frameIndex": seq, "timestampMs": ts_ms,
+                                         "boxes": out["boxes"], "items": items}, jpeg)
 
     # ------------------------------------------------------------ clips
     def _new_clip(self, start, label, trigger, sensor, fixed_end):

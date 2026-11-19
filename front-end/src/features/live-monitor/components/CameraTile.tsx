@@ -38,7 +38,11 @@ export function CameraTile({
   onOpen,
 }: CameraTileProps) {
   const live = health.state === 'live';
+  // A camera gone quiet for a moment keeps its last picture, dimmed under the
+  // notice, instead of a black tile; overlays only on a live picture.
+  const stale = camera.enabled && health.state === 'connecting' && frame !== null;
   const showPicture = live && frame !== null;
+  const lagging = live && health.error; // live, but the server says why the picture lags
   // The stage takes the picture's own aspect ratio (container query units),
   // so overlays in 0-1 frame coordinates land exactly on the picture.
   const ratio = frame ? frame.width / frame.height : health.width && health.height ? health.width / health.height : 16 / 9;
@@ -71,7 +75,10 @@ export function CameraTile({
             height: `min(100cqh, calc(100cqw / ${ratio}))`,
           }}
         >
-          <canvas ref={canvasRef} className={`h-full w-full ${showPicture ? '' : 'invisible'}`} />
+          <canvas
+            ref={canvasRef}
+            className={`h-full w-full ${showPicture ? '' : stale ? 'opacity-30' : 'invisible'}`}
+          />
           {showPicture && overlay.people !== 'off' && (
             <PeopleOverlay boxes={frame.boxes} skeleton={overlay.people === 'skeleton'} />
           )}
@@ -91,6 +98,10 @@ export function CameraTile({
         <Notice tone="dim">{health.error ?? 'Connecting to the camera…'}</Notice>
       ) : !frame ? (
         <Notice tone="dim">Waiting for the picture…</Notice>
+      ) : lagging ? (
+        <div className="pointer-events-none absolute inset-x-2 top-7 flex justify-center">
+          <span className="border border-line bg-console/80 px-2 py-1 text-[11px] text-ink">{health.error}</span>
+        </div>
       ) : null}
 
       <div className="pointer-events-none absolute inset-0 bg-[repeating-linear-gradient(0deg,rgba(255,255,255,0.06)_0px,rgba(255,255,255,0.06)_1px,transparent_1px,transparent_2px)] opacity-[0.03]" />

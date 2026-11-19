@@ -11,6 +11,9 @@ import type {
   NewCamera,
   NewSensor,
   NewUser,
+  NotifySettings,
+  NotifyStatus,
+  NotifyTestResult,
   Sensor,
   SensorPatch,
   User,
@@ -18,7 +21,7 @@ import type {
 } from '../domain/types';
 import type { ClipStore } from './clipStore';
 import { mockAppApi } from './mock/mockAppApi';
-import { serverCamerasApi, serverClipStore, serverSensorsApi } from './server/serverAppApi';
+import { serverCamerasApi, serverClipStore, serverNotifyApi, serverSensorsApi } from './server/serverAppApi';
 
 export interface AuthApi {
   // The session token is kept by the API layer (localStorage now, sent as
@@ -64,12 +67,19 @@ export interface SensorsApi {
   events(): Promise<SensorEvent[]>; // newest first
 }
 
+export interface NotifyApi {
+  get(): Promise<NotifyStatus>;
+  save(settings: NotifySettings): Promise<NotifyStatus>;
+  test(recipientId?: string): Promise<NotifyTestResult[]>; // a test message (one recipient, or all)
+}
+
 export interface AppApi {
   auth: AuthApi;
   users: UsersApi;
   cameras: CamerasApi;
   clips: ClipStore;
   sensors: SensorsApi;
+  notify: NotifyApi;
 }
 
 const appApi: AppApi = {
@@ -78,6 +88,7 @@ const appApi: AppApi = {
   cameras: serverCamerasApi,
   clips: serverClipStore,
   sensors: serverSensorsApi,
+  notify: serverNotifyApi,
 };
 
 export function createAppApi(): AppApi {

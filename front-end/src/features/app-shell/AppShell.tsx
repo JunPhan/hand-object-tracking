@@ -13,6 +13,7 @@ const NAV: { to: string; label: string; permission: Permission }[] = [
   { to: '/cameras', label: 'Cameras', permission: 'cameras.view' },
   { to: '/sensors', label: 'Sensors', permission: 'sensors.view' },
   { to: '/accounts', label: 'Accounts', permission: 'users.manage' },
+  { to: '/notifications', label: 'Notifications', permission: 'notify.manage' },
 ];
 
 const linkClass = ({ isActive }: { isActive: boolean }) =>

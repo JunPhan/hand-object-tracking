@@ -1,0 +1,551 @@
+"""
+notify.py — tell people on Telegram what they need to know, and only that.
+
+A lab sees many picks and put-downs an hour, some of them wrong: a message
+for each would be muted within a day. So only these, each as it happens:
+
+    gone         an item carried out of every camera (its journey ended
+                 "gone": the holder did not show up in another camera
+                 within the wait); with a picture and the clip
+    after_hours  someone picked something up outside working hours
+    sensor       a sensor triggered (door, EAS gate, shelf weight...),
+                 with the linked camera's picture
+    system       a camera without picture for --offlineMinutes, the disk
+                 getting full, the server started / stopped
+
+and once a day a digest: picks and put-downs per camera, items carried out,
+items not put back where they were taken from, clips still to review.
+
+Who gets what is in <data-dir>/notify.json (the Notifications page): each
+recipient is a Telegram chat (a person who sent /start to the bot, or a group
+the bot is in) with the kinds it wants, pictures or text only, and quiet hours
+(messages then arrive without a sound). The same kind for the same camera or
+sensor goes out at most once per cooldown; what was held back is counted in
+the next one. A clip's message has Correct / Wrong buttons: the review is
+saved as from the Clips page.
+
+The bot token is a secret: TELEGRAM_BOT_TOKEN in the environment or in
+back-end/.env, never in notify.json. Pictures and clips of people leave the
+lab for Telegram's servers: a recipient can get text only.
+"""
+
+import asyncio
+import html
+import json
+import os
+import shutil
+import threading
+import time
+from collections import defaultdict, deque
+
+import cv2
+import numpy as np
+
+KINDS = ("gone", "after_hours", "sensor", "system", "digest")
+KIND_VI = {"gone": "món bị mang ra khỏi mọi camera", "after_hours": "lấy đồ ngoài giờ",
+           "sensor": "cảm biến kích hoạt", "system": "sự cố hệ thống", "digest": "tóm tắt cuối ngày"}
+API = "https://api.telegram.org/bot{token}/{method}"
+VIDEO_MAX_BYTES = 45 * 1024 * 1024        # Telegram bots may send up to 50 MB
+WATCH_EVERY_S = 30.0
+CHATS_KEPT = 20
+
+DEFAULTS = {
+    "enabled": False,
+    "afterHours": {"from": "22:00", "to": "06:00", "weekends": True},
+    "digestAt": "20:00",
+    "offlineMinutes": 2,
+    "diskMinGb": 5,
+    "cooldownMinutes": 5,
+    "recipients": [],
+}
+
+
+# ------------------------------------------------------------------ settings
+def _hhmm(s, default):
+    try:
+        h, m = (int(v) for v in str(s).split(":"))
+        if 0 <= h < 24 and 0 <= m < 60:
+            return f"{h:02d}:{m:02d}"
+    except (ValueError, TypeError):
+        pass
+    return default
+
+
+def _in_window(lt, start, end):
+    """Is local time lt (struct_time) within [start, end) ("HH:MM"), across midnight?"""
+    if not start or not end or start == end:
+        return False
+    now = lt.tm_hour * 60 + lt.tm_min
+    a = int(start[:2]) * 60 + int(start[3:])
+    b = int(end[:2]) * 60 + int(end[3:])
+    return a <= now < b if a < b else now >= a or now < b
+
+
+def clean_settings(raw):
+    """What the Notifications page sent -> settings, every field checked. Raises ValueError."""
+    if not isinstance(raw, dict):
+        raise ValueError("Settings must be an object.")
+    s = json.loads(json.dumps(DEFAULTS))
+    s["enabled"] = bool(raw.get("enabled", s["enabled"]))
+    ah = raw.get("afterHours") or {}
+    s["afterHours"] = {"from": _hhmm(ah.get("from"), "22:00"), "to": _hhmm(ah.get("to"), "06:00"),
+                       "weekends": bool(ah.get("weekends", True))}
+    if "digestAt" in raw:                     # "" = no digest; left out = the default
+        s["digestAt"] = _hhmm(raw["digestAt"], "") if raw["digestAt"] else ""
+    for key, lo, hi in (("offlineMinutes", 1, 120), ("diskMinGb", 1, 1000), ("cooldownMinutes", 0, 240)):
+        try:
+            s[key] = min(hi, max(lo, int(raw.get(key, s[key]))))
+        except (TypeError, ValueError):
+            raise ValueError(f"{key} must be a whole number.") from None
+    out, seen = [], set()
+    for r in raw.get("recipients") or []:
+        chat = str(r.get("chatId", "")).strip()
+        if not chat.lstrip("-").isdigit():
+            raise ValueError(f"Chat id {chat!r} is not a Telegram chat id (digits, a group's starts with -).")
+        if chat in seen:
+            raise ValueError(f"Chat {chat} is listed twice.")
+        seen.add(chat)
+        out.append({"id": str(r.get("id") or chat), "name": str(r.get("name") or chat)[:60], "chatId": chat,
+                    "kinds": [k for k in KINDS if k in (r.get("kinds") or [])],
+                    "images": bool(r.get("images", True)),
+                    "quietFrom": _hhmm(r.get("quietFrom"), "") if r.get("quietFrom") else "",
+                    "quietTo": _hhmm(r.get("quietTo"), "") if r.get("quietTo") else ""})
+    s["recipients"] = out
+    return s
+
+
+def read_token(back_end_dir):
+    """TELEGRAM_BOT_TOKEN from the environment, else from back-end/.env (KEY=value lines)."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if token:
+        return token
+    path = os.path.join(back_end_dir, ".env")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                key, _, value = line.strip().partition("=")
+                if key.strip() == "TELEGRAM_BOT_TOKEN":
+                    return value.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+
+
+# ------------------------------------------------------------------ Telegram
+class Telegram:
+    """The few Bot API calls used, blocking (run them off the event loop)."""
+
+    def __init__(self, token):
+        import requests
+        self.token = token
+        self.http = requests.Session()
+
+    def call(self, method, files=None, timeout=20, **params):
+        params = {k: v for k, v in params.items() if v is not None}
+        if files:
+            data = {k: (json.dumps(v) if isinstance(v, (dict, list)) else v) for k, v in params.items()}
+            r = self.http.post(API.format(token=self.token, method=method), data=data, files=files, timeout=timeout)
+        else:
+            r = self.http.post(API.format(token=self.token, method=method), json=params, timeout=timeout)
+        body = r.json()
+        if not body.get("ok"):
+            raise RuntimeError(body.get("description") or f"HTTP {r.status_code}")
+        return body["result"]
+
+
+# ------------------------------------------------------------------ the notifier
+class Notifier:
+    def __init__(self, hub, data_dir, back_end_dir):
+        self.hub = hub
+        self.path = os.path.join(data_dir, "notify.json")
+        self.data_dir = data_dir
+        self.settings = self._load()
+        self.token = read_token(back_end_dir)
+        self.tg = Telegram(self.token) if self.token else None
+        self.bot = None                       # getMe result
+        self.error = None                     # the last problem talking to Telegram
+        self.chats = deque(maxlen=CHATS_KEPT)  # chats that wrote to the bot lately (to add them)
+        self.queue = asyncio.Queue()
+        self.tasks = []
+        self.lock = threading.Lock()
+        self.last_sent = {}                   # (kind, key) -> time
+        self.held = defaultdict(int)          # (kind, key) -> messages held back since
+        self.offline = {}                     # camera id -> (since, notified)
+        self.notified_items = deque(maxlen=500)
+        self.day = time.strftime("%Y-%m-%d")
+        self.counts = defaultdict(lambda: defaultdict(int))   # camera name -> {"pick": n, "placed": n}
+        self.after_hours = 0
+        self.digest_sent = ""
+        self.disk_warned = ""
+        self.last_error = {}                  # camera id -> why it has no picture
+
+    # ---------------------------------------------------------- settings
+    def _load(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                return clean_settings(json.load(f))
+        except FileNotFoundError:
+            return clean_settings({})
+        except (OSError, ValueError, json.JSONDecodeError) as e:
+            print(f"[notify] {self.path} unreadable ({e}): notifications off until saved again")
+            return clean_settings({})
+
+    def save(self, raw):
+        s = clean_settings(raw)
+        part = self.path + ".part"
+        with open(part, "w", encoding="utf-8") as f:
+            json.dump(s, f, ensure_ascii=False, indent=1)
+        os.replace(part, self.path)
+        self.settings = s
+        return self.view()
+
+    def view(self):
+        return {"settings": self.settings, "tokenSet": bool(self.token),
+                "bot": None if not self.bot else {"username": self.bot.get("username"),
+                                                  "name": self.bot.get("first_name")},
+                "error": self.error, "chats": list(self.chats), "kinds": list(KINDS)}
+
+    # ---------------------------------------------------------- lifecycle
+    def start(self):
+        if self.tg is None:
+            print("[notify] no TELEGRAM_BOT_TOKEN (environment or back-end/.env): notifications off")
+            return
+        self.tasks = [asyncio.create_task(self._sender()), asyncio.create_task(self._poll()),
+                      asyncio.create_task(self._watch())]
+        self.system("Server đã chạy.", key="server")
+
+    async def stop(self):
+        if self.tg is not None and self.tasks:
+            self.system("Server dừng.", key="server-stop")
+            try:
+                await asyncio.wait_for(self.queue.join(), timeout=5)
+            except asyncio.TimeoutError:
+                pass
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+
+    # ---------------------------------------------------------- what happens
+    def on_broadcast(self, msg):
+        """Every message the server sends the browsers passes here."""
+        if self.tg is None or not self.settings["enabled"]:
+            return
+        kind = msg.get("type")
+        if kind == "clip_saved":
+            self._clip_saved(msg["clip"])
+        elif kind == "sensor_event" and msg["event"].get("kind") == "triggered":
+            self._sensor(msg["event"])
+        elif kind == "camera_status":
+            self._camera_status(msg["cameraId"], msg["status"])
+
+    def on_item_events(self, worker, t, events, frame_jpeg, items):
+        """A camera's item events of one analysed frame (following's out["events"])."""
+        name = worker.camera["name"]
+        for ev in events:
+            if ev["type"] in ("pick", "placed"):
+                self.counts[name][ev["type"]] += 1
+        if self.tg is None or not self.settings["enabled"]:
+            return
+        picks = [ev for ev in events if ev["type"] == "pick"]
+        if picks and self._after_hours(time.localtime(t)):
+            self.after_hours += len(picks)
+            who = ", ".join(f"món {ev['item']} (người #{ev['person'] if ev['person'] is not None else '?'})"
+                            for ev in picks)
+            text = (f"<b>Lấy đồ ngoài giờ</b>\n{html.escape(name)}, {time.strftime('%H:%M:%S', time.localtime(t))}: "
+                    f"{html.escape(who)}")
+            self.send("after_hours", text, key=worker.id, photo=lambda: _drawn(frame_jpeg, items))
+
+    def _clip_saved(self, clip):
+        gone = [it for it in clip.get("items") or []
+                if it.get("state") == "gone" and it["id"] not in self.notified_items]
+        if not gone:
+            return
+        names = {c["id"]: c["name"] for c in self.hub.cameras.all()}
+        lines = []
+        for it in gone:
+            self.notified_items.append(it["id"])
+            pick_cam = names.get(it.get("pickCameraId") or clip.get("cameraId"), clip.get("cameraName", ""))
+            end_cam = names.get(it.get("cameraId") or clip.get("cameraId"), clip.get("cameraName", ""))
+            at = clip["startedAt"] / 1000
+            took = time.strftime("%H:%M:%S", time.localtime(at + it["pickOffsetMs"] / 1000))
+            out = ("" if it.get("endOffsetMs") is None else
+                   time.strftime("%H:%M:%S", time.localtime(at + it["endOffsetMs"] / 1000)))
+            who = f"#{it['trackId']}" if it.get("trackId") is not None else "chưa rõ"
+            lines.append(f"Món {it['id']}, người {who}: lấy ở {html.escape(pick_cam)} lúc {took}"
+                         + (f", ra khỏi hình ở {html.escape(end_cam)} lúc {out}" if out else ""))
+        text = "<b>Món bị mang ra khỏi mọi camera</b>\n" + "\n".join(lines)
+        path = self.hub.clips.file_path(self.hub.clips.get(clip["id"]))
+        end_ms = max((it.get("endOffsetMs") or 0) for it in gone)
+        self.send("gone", text, key=clip["id"], cooldown=False,
+                  photo=lambda: _frame_at(path, end_ms - 1000), video=path, review=clip["id"])
+
+    def _sensor(self, ev):
+        text = (f"<b>Cảm biến kích hoạt</b>\n{html.escape(ev['sensorName'])}: {html.escape(ev['message'])}"
+                + (f" ({ev['value']})" if ev.get("value") not in (None, True, False) else ""))
+        worker = self.hub.workers.get(ev.get("cameraId")) if ev.get("cameraId") else None
+        photo = None
+        if worker is not None and worker.ring:
+            t, jpeg, items = worker.ring[-1]
+            photo = (lambda jpeg=jpeg, items=items: _drawn(jpeg, items))
+            text += f"\nCamera: {html.escape(worker.camera['name'])}"
+        self.send("sensor", text, key=ev["sensorId"], photo=photo)
+
+    def _camera_status(self, cid, status):
+        camera = self.hub.cameras.get(cid)
+        name = camera["name"] if camera else cid
+        state = status.get("state")
+        if state == "live" or state == "disabled":
+            since, notified = self.offline.pop(cid, (None, False))
+            if notified and state == "live":
+                gone_min = (time.time() - since) / 60
+                self.system(f"{html.escape(name)} có hình lại (mất {gone_min:.0f} phút).", key=f"cam-{cid}-back")
+            return
+        if cid not in self.offline:
+            self.offline[cid] = (time.time(), False)
+        self.last_error[cid] = status.get("error")
+
+    # ---------------------------------------------------------- the watch: cameras, disk, digest
+    async def _watch(self):
+        while True:
+            await asyncio.sleep(WATCH_EVERY_S)
+            try:
+                if self.settings["enabled"]:
+                    self._check_cameras()
+                    self._check_disk()
+                    self._check_digest()
+            except Exception as e:  # noqa: BLE001  the watch must go on
+                print(f"[notify] watch: {e}")
+
+    def _check_cameras(self):
+        limit = self.settings["offlineMinutes"] * 60
+        for cid, (since, notified) in list(self.offline.items()):
+            if not notified and time.time() - since >= limit:
+                self.offline[cid] = (since, True)
+                camera = self.hub.cameras.get(cid)
+                why = self.last_error.get(cid)
+                self.system(f"<b>{html.escape(camera['name'] if camera else cid)} mất hình</b> từ "
+                            f"{time.strftime('%H:%M', time.localtime(since))}"
+                            + (f": {html.escape(why)}" if why else "."), key=f"cam-{cid}")
+
+    def _check_disk(self):
+        today = time.strftime("%Y-%m-%d")
+        free = shutil.disk_usage(self.data_dir).free / 1e9
+        if free < self.settings["diskMinGb"] and self.disk_warned != today:
+            self.disk_warned = today
+            self.system(f"<b>Ổ đĩa sắp đầy</b>: còn {free:.1f} GB chỗ cho clip ({html.escape(self.data_dir)}).",
+                        key="disk")
+
+    def _check_digest(self):
+        at = self.settings["digestAt"]
+        today = time.strftime("%Y-%m-%d")
+        if today != self.day:                 # a new day: the counts start again
+            self.day, self.after_hours = today, 0
+            self.counts = defaultdict(lambda: defaultdict(int))
+        if not at or self.digest_sent == today or time.strftime("%H:%M") < at:
+            return
+        self.digest_sent = today
+        self.send("digest", self.digest_text(), key="digest", cooldown=False)
+
+    def digest_text(self):
+        midnight = time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d")) * 1000
+        clips = [c for c in self.hub.clips.all() if c["startedAt"] >= midnight]
+        items = [it for c in clips for it in c.get("items") or []]
+        gone = sum(1 for it in items if it.get("state") == "gone")
+        moved = 0
+        for it in items:                      # put down far from where it was taken (in one camera)
+            if (it.get("state") == "placed" and it.get("end") and it.get("path")
+                    and it.get("pickCameraId", it.get("cameraId")) == it.get("cameraId")):
+                (x0, y0), (x1, y1) = it["path"][0], it["end"]
+                if np.hypot(x1 - x0, y1 - y0) > 0.15:
+                    moved += 1
+        pending = sum(1 for c in clips if c.get("review") == "pending")
+        lines = [f"<b>Tóm tắt {time.strftime('%d/%m/%Y')}</b>"]
+        for name in sorted(self.counts):
+            c = self.counts[name]
+            lines.append(f"{html.escape(name)}: {c['pick']} lần lấy, {c['placed']} lần đặt")
+        if not self.counts:
+            lines.append("Chưa có lần lấy nào kể từ khi server chạy hôm nay.")
+        lines.append(f"Clip: {len(clips)} ({pending} chưa đánh giá)")
+        lines.append(f"Món bị mang ra khỏi mọi camera: {gone}")
+        lines.append(f"Món không về chỗ cũ: {moved}")
+        if self.after_hours:
+            lines.append(f"Lấy đồ ngoài giờ: {self.after_hours}")
+        down = [self.hub.cameras.get(cid) for cid in self.offline]
+        if down:
+            lines.append("Đang mất hình: " + ", ".join(html.escape(c["name"]) for c in down if c))
+        return "\n".join(lines)
+
+    # ---------------------------------------------------------- sending
+    def system(self, text, key):
+        self.send("system", text, key=key)
+
+    def send(self, kind, text, key="", photo=None, video=None, review=None, cooldown=True):
+        """Queue a message of `kind` to every recipient that wants it (each
+        with its own pictures / quiet hours). photo: callable -> JPEG bytes."""
+        if self.tg is None:
+            return
+        if cooldown:
+            k = (kind, key)
+            wait = self.settings["cooldownMinutes"] * 60
+            if time.time() - self.last_sent.get(k, 0) < wait:
+                self.held[k] += 1
+                return
+            self.last_sent[k] = time.time()
+            if self.held.pop(k, 0):
+                text += f"\n<i>(+ thêm lần trong {self.settings['cooldownMinutes']} phút trước, đã gộp)</i>"
+        targets = [r for r in self.settings["recipients"] if kind in r["kinds"]]
+        if targets:
+            self.queue.put_nowait((targets, text, photo, video, review))
+
+    async def _sender(self):
+        while True:
+            targets, text, photo, video, review = await self.queue.get()
+            try:
+                jpeg = None
+                if photo is not None and any(r["images"] for r in targets):
+                    try:
+                        jpeg = await asyncio.to_thread(photo)
+                    except Exception as e:  # noqa: BLE001  no picture: the text still goes
+                        print(f"[notify] no picture: {e}")
+                for r in targets:
+                    lt = time.localtime()
+                    silent = _in_window(lt, r["quietFrom"], r["quietTo"])
+                    await asyncio.to_thread(self._deliver, r, text, jpeg if r["images"] else None,
+                                            video if r["images"] else None, review, silent)
+            except Exception as e:  # noqa: BLE001  one failed message must not stop the rest
+                self.error = str(e)
+                print(f"[notify] not sent: {e}")
+            finally:
+                self.queue.task_done()
+
+    def _deliver(self, r, text, jpeg, video, review, silent):
+        markup = None
+        if review:
+            markup = {"inline_keyboard": [[{"text": "Đúng", "callback_data": f"rv:{review}:c"},
+                                           {"text": "Sai", "callback_data": f"rv:{review}:f"}]]}
+        try:
+            if video and os.path.isfile(video) and os.path.getsize(video) <= VIDEO_MAX_BYTES:
+                with open(video, "rb") as f:
+                    self.tg.call("sendVideo", files={"video": ("clip.mp4", f, "video/mp4")}, chat_id=r["chatId"],
+                                 caption=text, parse_mode="HTML", disable_notification=silent,
+                                 reply_markup=markup, supports_streaming=True, timeout=120)
+            elif jpeg:
+                self.tg.call("sendPhoto", files={"photo": ("frame.jpg", jpeg, "image/jpeg")}, chat_id=r["chatId"],
+                             caption=text, parse_mode="HTML", disable_notification=silent, reply_markup=markup)
+            else:
+                self.tg.call("sendMessage", chat_id=r["chatId"], text=text, parse_mode="HTML",
+                             disable_notification=silent, reply_markup=markup)
+            self.error = None
+        except Exception as e:  # noqa: BLE001
+            self.error = f"{r['name']}: {e}"
+            print(f"[notify] to {r['name']}: {e}")
+
+    async def test(self, recipient_id=None):
+        """Send a test message -> [{name, ok, error}]."""
+        if self.tg is None:
+            raise ValueError("No bot token: set TELEGRAM_BOT_TOKEN in back-end/.env and restart the server.")
+        out = []
+        for r in self.settings["recipients"]:
+            if recipient_id and r["id"] != recipient_id:
+                continue
+            try:
+                await asyncio.to_thread(self.tg.call, "sendMessage", chat_id=r["chatId"],
+                                        text=f"Thử thông báo từ hệ thống camera. {html.escape(r['name'])} sẽ nhận: "
+                                             + (", ".join(KIND_VI[k] for k in r["kinds"]) or "chưa chọn loại nào")
+                                             + "." + ("" if self.settings["enabled"] else
+                                                      " (Chưa bật Send notifications: chưa có tin nào được gửi.)"),
+                                        parse_mode="HTML")
+                out.append({"name": r["name"], "ok": True, "error": None})
+            except Exception as e:  # noqa: BLE001
+                out.append({"name": r["name"], "ok": False, "error": str(e)})
+        return out
+
+    def _after_hours(self, lt):
+        ah = self.settings["afterHours"]
+        return (ah["weekends"] and lt.tm_wday >= 5) or _in_window(lt, ah["from"], ah["to"])
+
+    # ---------------------------------------------------------- what people send the bot
+    async def _poll(self):
+        offset = None
+        try:
+            self.bot = await asyncio.to_thread(self.tg.call, "getMe")
+            print(f"[notify] Telegram bot @{self.bot.get('username')}")
+        except Exception as e:  # noqa: BLE001
+            self.error = f"getMe: {e}"
+            print(f"[notify] Telegram: {e}")
+        while True:
+            try:
+                updates = await asyncio.to_thread(self.tg.call, "getUpdates", offset=offset, timeout=50,
+                                                  allowed_updates=["message", "callback_query"])
+                for u in updates:
+                    offset = u["update_id"] + 1
+                    await self._update(u)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001  network down: try again a little later
+                self.error = f"getUpdates: {e}"
+                await asyncio.sleep(10)
+
+    async def _update(self, u):
+        if "message" in u:
+            m = u["message"]
+            chat = m["chat"]
+            name = chat.get("title") or " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x) \
+                or chat.get("username") or str(chat["id"])
+            known = {c["chatId"] for c in self.chats}
+            if str(chat["id"]) not in known:
+                self.chats.appendleft({"chatId": str(chat["id"]), "name": name, "at": int(time.time() * 1000)})
+            if (m.get("text") or "").startswith("/start"):
+                listed = any(r["chatId"] == str(chat["id"]) for r in self.settings["recipients"])
+                await asyncio.to_thread(
+                    self.tg.call, "sendMessage", chat_id=chat["id"],
+                    text=(f"Chat id: {chat['id']}. " + ("Bạn đang nhận thông báo." if listed else
+                          "Nhờ admin thêm chat này ở trang Notifications để nhận thông báo.")))
+        elif "callback_query" in u:
+            q = u["callback_query"]
+            chat_id = str(q.get("message", {}).get("chat", {}).get("id"))
+            reply = "Không có quyền."
+            if any(r["chatId"] == chat_id for r in self.settings["recipients"]):
+                parts = (q.get("data") or "").split(":")
+                if len(parts) == 3 and parts[0] == "rv":
+                    review = "confirmed" if parts[2] == "c" else "false_alarm"
+                    who = q.get("from", {}).get("username") or q.get("from", {}).get("first_name") or "telegram"
+                    try:
+                        clip = self.hub.clips.review(parts[1], review, f"telegram:{who}")
+                        self.hub.broadcast({"type": "clip_changed", "clip": clip})
+                        reply = "Đã ghi: " + ("Đúng" if review == "confirmed" else "Sai")
+                        await asyncio.to_thread(self.tg.call, "editMessageReplyMarkup", chat_id=chat_id,
+                                                message_id=q["message"]["message_id"],
+                                                reply_markup={"inline_keyboard": [[{"text": f"{reply} ({who})",
+                                                                                     "callback_data": "done"}]]})
+                    except Exception as e:  # noqa: BLE001  e.g. the clip was deleted meanwhile
+                        reply = f"Không ghi được: {e}"
+                elif parts[0] == "done":
+                    reply = "Đã đánh giá rồi."
+            try:
+                await asyncio.to_thread(self.tg.call, "answerCallbackQuery", callback_query_id=q["id"], text=reply)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+# ------------------------------------------------------------------ pictures
+def _drawn(jpeg, items):
+    """A display JPEG with the followed items drawn on it -> JPEG bytes."""
+    from tracking import following
+    img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    if items and following.enabled():
+        img = following.draw_items(img, items)
+    return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
+
+
+def _frame_at(path, ms):
+    """A frame of a clip file at ms (the last one when beyond) -> JPEG bytes, or None."""
+    cap = cv2.VideoCapture(path)
+    try:
+        n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        fps = cap.get(cv2.CAP_PROP_FPS) or 15
+        cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, min(n - 1, int(max(0, ms) / 1000 * fps))))
+        ok, img = cap.read()
+        return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes() if ok else None
+    finally:
+        cap.release()

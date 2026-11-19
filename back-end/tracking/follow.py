@@ -743,12 +743,14 @@ class Follower:
                 "certain": bool(tr.item.certain),
                 "pickT": round(float(tr.item.t_pick), 2),
                 "endT": None if tr.t_end is None else round(float(tr.t_end), 2),
-                "path": [[round(x / w, 4), round(y / h, 4)] for _, x, y in pts],
-                "end": None if tr.end is None else [round(tr.end[0] / w, 4), round(tr.end[1] / h, 4)],
+                "path": [[round(float(x) / w, 4), round(float(y) / h, 4)] for _, x, y in pts],
+                # float(): boxes and points from the models can be numpy float32, which
+                # json cannot write (it froze every browser's picture, server.Viewer)
+                "end": None if tr.end is None else [round(float(tr.end[0]) / w, 4), round(float(tr.end[1]) / h, 4)],
                 # with models: the item's box (now, or where it ended), and YOLOE's name for it
                 "box": None if tr.box is None or (tr.active and tr.person_gone)
-                else [round(tr.box[0] / w, 4), round(tr.box[1] / h, 4),
-                      round(tr.box[2] / w, 4), round(tr.box[3] / h, 4)],
+                else [round(float(tr.box[0]) / w, 4), round(float(tr.box[1]) / h, 4),
+                      round(float(tr.box[2]) / w, 4), round(float(tr.box[3]) / h, 4)],
                 "label": tr.label,
                 # across cameras (identity): carried into this picture from that camera; its
                 # way ended in that camera (put down there while this one still saw it held)

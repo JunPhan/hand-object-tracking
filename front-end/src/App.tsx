@@ -9,6 +9,7 @@ import { CamerasPage } from './features/cameras/CamerasPage';
 import { ClipLibraryProvider } from './features/clips/ClipLibraryProvider';
 import { ClipsPage } from './features/clips/ClipsPage';
 import { LiveMonitorPage } from './features/live-monitor/LiveMonitorPage';
+import { NotificationsPage } from './features/notifications/NotificationsPage';
 import { WallProvider } from './features/live-monitor/WallProvider';
 import { SensorProvider } from './features/sensors/SensorProvider';
 import { SensorsPage } from './features/sensors/SensorsPage';
@@ -75,6 +76,14 @@ function App() {
               element={
                 <RequirePermission permission="users.manage">
                   <AccountsPage />
+                </RequirePermission>
+              }
+            />
+            <Route
+              path="notifications"
+              element={
+                <RequirePermission permission="notify.manage">
+                  <NotificationsPage />
                 </RequirePermission>
               }
             />

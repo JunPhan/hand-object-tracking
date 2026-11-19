@@ -10,6 +10,8 @@ opencv-python==5.0.0.93
 numpy==2.5.3
 av==18.1.0
 websockets==17.1
+# Telegram notifications (nvr/notify.py)
+requests==2.34.2
 # the hand model (tracking/hand_model, Hands23): detectron2 is not on PyPI, build it from
 # third_party/detectron2 and put the weights in third_party/ (see tracking/README.md); its code needs parso
 parso==0.8.7

@@ -17,12 +17,29 @@ import shutil
 import threading
 import time
 import uuid
+from urllib.parse import quote
 
 STREAM_SCHEMES = ("rtsp://", "rtsps://", "http://", "https://")  # http(s): MJPEG cameras
 USB_PATTERN = re.compile(r"^usb:(\d)$")
 _CREDENTIALS = re.compile(r"(//[^/@:]+:)([^/@]*)@")
 _REDACTED = re.compile(r"(//[^/@:]+:)\*\*\*@")
 REVIEWS = ("pending", "confirmed", "false_alarm")
+
+
+def encode_credentials(url):
+    """rtsp://admin:p@ss@10.0.0.5/live -> rtsp://admin:p%40ss@10.0.0.5/live.
+    A raw @ (or / ? #) in the password leaves two readings of the address:
+    redact() would show the part after the first @, and not every reader splits
+    it at the last one. FFmpeg decodes %40 back (checked on a Tapo C200).
+    Already encoded addresses come back unchanged."""
+    url = url or ""
+    if "://" not in url or USB_PATTERN.match(url):
+        return url
+    scheme, rest = url.split("://", 1)
+    if "@" not in rest:
+        return url
+    userinfo, host = rest.rsplit("@", 1)
+    return f"{scheme}://{quote(userinfo, safe=':%!$&()*+,;=' + chr(39))}@{host}"
 
 
 def redact(url):
@@ -38,10 +55,18 @@ def unredact(edited, saved):
     return _REDACTED.sub(lambda r: f"{r.group(1)}{m.group(2)}@", edited)
 
 
+def json_default(o):
+    """json's fallback for numpy numbers and arrays (a model's float32 box):
+    written as plain numbers instead of a TypeError."""
+    if hasattr(o, "dtype") and hasattr(o, "tolist"):
+        return o.tolist()
+    raise TypeError(f"Object of type {type(o).__name__} is not JSON serializable")
+
+
 def _write_json(path, data):
     tmp = f"{path}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
+        json.dump(data, f, ensure_ascii=False, indent=1, default=json_default)
     os.replace(tmp, path)
 
 
@@ -61,6 +86,14 @@ class CameraStore:
         self.path = os.path.join(data_dir, "cameras.json")
         self.lock = threading.Lock()
         self.cameras = _read_json(self.path, [])
+        # older versions saved a password's @ as typed: encode it once, here
+        changed = False
+        for c in self.cameras:
+            if c.get("source") == "rtsp" and encode_credentials(c["url"]) != c["url"]:
+                c["url"] = encode_credentials(c["url"])
+                changed = True
+        if changed:
+            _write_json(self.path, self.cameras)
         # cameras turned on at once: they share one GPU (the hand model, ~150 ms
         # a look, is what runs out first; see tracking/README.md)
         self.max_running = max_running
@@ -88,7 +121,7 @@ class CameraStore:
             source = incoming.get("source")
             url = str(incoming.get("url") or "").strip()
             if source == "rtsp":
-                url = unredact(url, old["url"] if old else None)
+                url = encode_credentials(unredact(url, old["url"] if old else None))
                 if not url.lower().startswith(STREAM_SCHEMES):
                     raise ValueError("The stream address must start with rtsp://, rtsps://, http:// or https://.")
             elif source == "usb":

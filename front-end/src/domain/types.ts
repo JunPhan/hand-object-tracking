@@ -148,3 +148,40 @@ export type NewSensor = Pick<
 >;
 export type SensorPatch = Partial<NewSensor>;
 
+// Telegram notifications (back-end/nvr/notify.py): what is sent, to whom.
+export type NotifyKind = 'gone' | 'after_hours' | 'sensor' | 'system' | 'digest';
+
+export interface NotifyRecipient {
+  id: string;
+  name: string;
+  chatId: string; // a Telegram chat: a person who sent /start to the bot, or a group (starts with -)
+  kinds: NotifyKind[];
+  images: boolean; // pictures and clips; off = text only (nothing of people leaves the lab)
+  quietFrom: string; // "HH:MM" or "": messages then arrive without a sound
+  quietTo: string;
+}
+
+export interface NotifySettings {
+  enabled: boolean;
+  afterHours: { from: string; to: string; weekends: boolean };
+  digestAt: string; // "HH:MM", "" = no digest
+  offlineMinutes: number;
+  diskMinGb: number;
+  cooldownMinutes: number; // the same kind for the same camera / sensor at most this often
+  recipients: NotifyRecipient[];
+}
+
+export interface NotifyStatus {
+  settings: NotifySettings;
+  tokenSet: boolean; // TELEGRAM_BOT_TOKEN found on the server
+  bot: { username: string; name: string } | null;
+  error: string | null; // the last problem talking to Telegram
+  chats: { chatId: string; name: string; at: number }[]; // wrote to the bot lately (to add them)
+  kinds: NotifyKind[];
+}
+
+export interface NotifyTestResult {
+  name: string;
+  ok: boolean;
+  error: string | null;
+}

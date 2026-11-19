@@ -1,8 +1,8 @@
 // Cameras, clips and sensors live on the detection server. Roles are still checked
 // here, against the browser-side session, before anything goes out: the
 // server itself has no sign-in yet (it listens on 127.0.0.1 only).
-import type { Camera, Clip, Sensor } from '../../domain/types';
-import type { CameraListing, CamerasApi, SensorListing, SensorsApi } from '../appApi';
+import type { Camera, Clip, NotifyStatus, NotifyTestResult, Sensor } from '../../domain/types';
+import type { CameraListing, CamerasApi, NotifyApi, SensorListing, SensorsApi } from '../appApi';
 import type { ClipStore } from '../clipStore';
 import { requireSession } from '../mock/mockAppApi';
 import { getServerClient } from '../serverClient';
@@ -125,5 +125,24 @@ export const serverSensorsApi: SensorsApi = {
   async events() {
     await requireSession('sensors.view');
     return client().request<SensorEvent[]>('list_sensor_events');
+  },
+};
+
+// Telegram notifications (back-end/nvr/notify.py). The bot token never comes
+// here: the server reads it from its own .env.
+export const serverNotifyApi: NotifyApi = {
+  async get() {
+    await requireSession('notify.manage');
+    return client().request<NotifyStatus>('get_notify');
+  },
+
+  async save(settings) {
+    await requireSession('notify.manage');
+    return client().request<NotifyStatus>('save_notify', { settings });
+  },
+
+  async test(recipientId) {
+    await requireSession('notify.manage');
+    return client().request<NotifyTestResult[]>('test_notify', { recipientId });
   },
 };

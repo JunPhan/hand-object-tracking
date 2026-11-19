@@ -57,6 +57,9 @@ class Hub:
     def publish_status(self, *a):
         pass
 
+    def on_item_events(self, *a):
+        pass
+
     def clip_saved(self, clip):
         print(f"[clip] {clip['durationMs'] / 1000:.1f}s "
               + (" → ".join(p["cameraName"] for p in clip["parts"]) if clip.get("parts") else clip["cameraName"])

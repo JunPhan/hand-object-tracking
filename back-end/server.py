@@ -55,6 +55,9 @@ Protocol (WebSocket, JSON text + binary)
                                             temperature; feed: sim|external; cameraId: clip on trigger)
        delete_sensor {id} | trigger_sensor {id} (simulated: "Trigger now")
        list_sensor_events                -> [event], newest first
+       get_notify                        -> {settings, tokenSet, bot, error, chats, kinds}: Telegram
+                                            notifications (nvr/notify; the token stays in .env)
+       save_notify {settings}            -> the same; test_notify {recipientId?} -> [{name, ok, error}]
        sensor_reading {sensorId, payload}   a device's reading (also without requestId);
            payload = the MQTT contract {"value", "unit"?, "battery"?, "ts"?}, topic anomaly/sensors/<id>
   out (pushed):
@@ -114,16 +117,18 @@ import torch  # noqa: E402
 import websockets  # noqa: E402
 
 from nvr import positions  # noqa: E402
+from nvr.notify import Notifier  # noqa: E402
 from nvr.cameras import CameraWorker, ClipJoiner, StreamSource, describe, display_jpeg, list_usb_cameras  # noqa: E402
 from nvr.sensors import SensorHub, SensorStore  # noqa: E402
 from nvr.store import (STREAM_SCHEMES, USB_PATTERN, CameraStore, ClipStore,  # noqa: E402
-                       public_camera, unredact)
+                       json_default, public_camera, unredact)
 from pose import engine  # noqa: E402
 from tracking import following  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(HERE, "model")          # pose + item model weights
 OUTBOX_LIMIT = 500           # queued JSON messages per viewer before the oldest go
+DROPPED_PRINTED = 5          # unsendable messages printed per viewer (the rest only counted)
 RETENTION_EVERY_S = 3600
 IDENTITIES_EVERY_S = 60       # how often what each person looks like is saved (tracking/identity)
 
@@ -139,12 +144,14 @@ class Sender:
         self.lock = asyncio.Lock()
 
     async def json(self, payload):
+        text = json.dumps(payload, default=json_default)    # before the lock: a bad payload sends nothing
         async with self.lock:
-            await self.ws.send(json.dumps(payload))
+            await self.ws.send(text)
 
     async def pair(self, payload, binary):
+        text = json.dumps(payload, default=json_default)
         async with self.lock:
-            await self.ws.send(json.dumps(payload))
+            await self.ws.send(text)
             await self.ws.send(binary)
 
 
@@ -158,6 +165,7 @@ class Viewer:
         self.outbox = deque(maxlen=OUTBOX_LIMIT)
         self.frames = {}             # camera id -> (header, jpeg), newest only
         self.wake = asyncio.Event()
+        self.dropped = 0             # messages that could not be sent (printed the first few)
         self.task = asyncio.create_task(self._pump())
 
     def push(self, message):
@@ -169,17 +177,34 @@ class Viewer:
         self.wake.set()
 
     async def _pump(self):
+        """A message that cannot be sent is dropped and printed (the first few
+        times): it must never end the pump, or this browser keeps an open socket
+        that gets no picture and no status again, frozen until a reload."""
         try:
             while True:
                 await self.wake.wait()
                 self.wake.clear()
                 while self.outbox:
-                    await self.send.json(self.outbox.popleft())
+                    await self._try(self.send.json, self.outbox.popleft())
                 frames, self.frames = self.frames, {}
                 for header, jpeg in frames.values():
-                    await self.send.pair(header, jpeg)
+                    await self._try(self.send.pair, header, jpeg)
         except websockets.ConnectionClosed:
             pass
+        except Exception as e:  # noqa: BLE001  close, so the browser reconnects
+            print(f"[viewer] pump stopped: {e!r}; closing the connection")
+            await self.send.ws.close(1011, "server error")
+
+    async def _try(self, send, *args):
+        try:
+            await send(*args)
+        except websockets.ConnectionClosed:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.dropped += 1
+            if self.dropped <= DROPPED_PRINTED:
+                kind = args[0].get("type") if isinstance(args[0], dict) else "?"
+                print(f"[viewer] dropped a {kind} message: {e!r}")
 
 
 class Hub:
@@ -189,6 +214,7 @@ class Hub:
         self.cameras = cameras
         self.clips = clips
         self.workers = {}            # camera id -> CameraWorker
+        self.notifier = None         # nvr/notify.Notifier (Telegram), set in main()
         self.joiner = ClipJoiner(self)   # one clip per item journey across cameras
         self.viewers = set()
         self.sensors = None          # SensorHub, set in main()
@@ -256,6 +282,19 @@ class Hub:
     def broadcast(self, message):
         for viewer in self.viewers:
             viewer.push(message)
+        if self.notifier is not None:            # what people should know on Telegram
+            try:
+                self.notifier.on_broadcast(message)
+            except Exception as e:  # noqa: BLE001  a notification must never stop the server
+                print(f"[notify] {e}")
+
+    def on_item_events(self, worker, t, events, jpeg, items):
+        """A camera's item events of one analysed frame (cameras.CameraWorker)."""
+        if self.notifier is not None:
+            try:
+                self.notifier.on_item_events(worker, t, events, jpeg, items)
+            except Exception as e:  # noqa: BLE001
+                print(f"[notify] {e}")
 
     def publish_frame(self, cid, header, jpeg):
         for viewer in self.viewers:
@@ -338,6 +377,18 @@ async def handle_request(hub, viewer, msg):
         if hub.clips.delete(msg.get("id")):
             hub.broadcast({"type": "clip_deleted", "id": msg.get("id")})
         return None
+    if kind == "get_notify":
+        return hub.notifier.view()
+    if kind == "save_notify":
+        try:
+            return hub.notifier.save(msg.get("settings"))
+        except ValueError as e:
+            raise RequestError(str(e))
+    if kind == "test_notify":
+        try:
+            return await hub.notifier.test(msg.get("recipientId"))
+        except ValueError as e:
+            raise RequestError(str(e))
     raise RequestError(f"unknown request: {kind}")
 
 
@@ -595,6 +646,8 @@ async def main():
 
     hub.sensors = SensorHub(a.data_dir, SensorStore(a.data_dir), hub.broadcast, hub.sensor_clip,
                             lambda cid: hub.cameras.get(cid) is not None)
+    hub.notifier = Notifier(hub, a.data_dir, HERE)
+    hub.notifier.start()
     hub.start_all()
     hub.sensors.start()
     await hub.expire_clips(a.keep_days)
@@ -618,6 +671,7 @@ async def main():
     finally:
         keeper.cancel()
         rememberer.cancel()
+        await hub.notifier.stop()
         await hub.sensors.stop()
         await hub.stop_all()     # clips being recorded are written out
         following.save_identities()

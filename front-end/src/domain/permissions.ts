@@ -13,7 +13,8 @@ export type Permission =
   | 'sensors.view'
   | 'sensors.manage' // add, edit, turn off, delete sensors
   | 'sensors.test' // "Trigger now" on a simulated sensor (demos)
-  | 'users.manage';
+  | 'users.manage'
+  | 'notify.manage'; // who gets Telegram messages, and about what
 
 const GRANTS: Record<Permission, readonly Role[]> = {
   'monitor.view': ['admin', 'operator', 'viewer'],
@@ -26,6 +27,7 @@ const GRANTS: Record<Permission, readonly Role[]> = {
   'sensors.manage': ['admin'],
   'sensors.test': ['admin', 'operator'],
   'users.manage': ['admin'],
+  'notify.manage': ['admin'],
 };
 
 export function can(role: Role | null | undefined, permission: Permission): boolean {

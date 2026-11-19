@@ -27,6 +27,14 @@ Vì vậy đề tài chuyển sang một câu hỏi cụ thể và kiểm chứn
   - hành trình đi qua nhiều camera được ghép thành **một clip**, cắt sang camera đang thấy món, tên camera in ở góc hình;
   - người xem đánh dấu clip Đúng / Sai trên trang Clips.
 - **Dữ liệu để phân tích:** vị trí của món đang cầm ở mỗi frame được ghi ra CSV (`data/positions/<ngày>.csv`).
+- **Thông báo Telegram:** chỉ những gì đáng biết. Không gửi từng lần lấy / đặt (quá nhiều, có lần nhầm) mà gửi:
+  - món bị mang ra khỏi mọi camera, kèm ảnh, clip và nút Đúng / Sai;
+  - có người lấy đồ ngoài giờ;
+  - cảm biến kích hoạt;
+  - sự cố hệ thống: camera mất hình, ổ đĩa sắp đầy, server bật / dừng;
+  - một tin tóm tắt cuối ngày.
+
+  Mỗi người nhận chọn loại tin, có ảnh hay chỉ chữ, và giờ im lặng (xem [Thông báo Telegram](#thông-báo-telegram)).
 - **Giao diện web:**
   - lưới camera trực tiếp có vẽ khung người và đường đi;
   - trang Clips;
@@ -109,7 +117,7 @@ Lý do gỡ: trên video lab có mốc ghi tay, Hands23 một mình bắt đủ 
 | Đường dẫn | Nội dung |
 |---|---|
 | `back-end/server.py` | Server (Python, WebSocket): đọc camera, chạy model, gửi hình, lưu clip |
-| `back-end/nvr/` | Hệ thống camera: `cameras.py` (đọc camera, cắt và ghép clip), `store.py` (lưu `data/`), `sensors.py` (cảm biến IoT), `positions.py` (CSV vị trí món) |
+| `back-end/nvr/` | Hệ thống camera: `cameras.py` (đọc camera, cắt và ghép clip), `store.py` (lưu `data/`), `sensors.py` (cảm biến IoT), `positions.py` (CSV vị trí món), `notify.py` (thông báo Telegram) |
 | `back-end/pose/` | `engine.py` (YOLOv8-pose trên GPU, batch cho mọi camera), `skeleton.py` (hình học thân người) |
 | `back-end/tracking/` | Theo đồ vật: `item_tracker.py` (ai lấy món nào), `follow.py` (đường đi, đặt xuống), `hand_model.py` (Hands23), `item_models.py` (YOLOE, VitTrack), `identity.py` (id người và món qua camera), `reid_model.py` (OSNet-AIN), `following.py` (nối vào server) |
 | `back-end/tools/` | Công cụ chạy tay (xem dưới) |
@@ -151,7 +159,11 @@ Các cờ hay dùng:
 | `--pose-trt` | Pose chạy bằng TensorRT (build trước bằng `tools/export_trt.py`) |
 | `--max-cameras 2`, `--camera-fps 15` | Số camera chạy cùng lúc, số frame phân tích mỗi giây |
 
-**2. Web**
+**2. Thông báo Telegram (tuỳ chọn)**
+
+Xem [Thông báo Telegram](#thông-báo-telegram).
+
+**3. Web**
 
 ```powershell
 cd front-end
@@ -161,6 +173,31 @@ pnpm dev
 ```
 
 Mở http://localhost:5173, đăng nhập lần đầu bằng `admin` / `admin123`, rồi đổi mật khẩu.
+
+## Thông báo Telegram
+
+1. Trong Telegram, nhắn cho **@BotFather**: `/newbot`, đặt tên, rồi chép token nó đưa.
+2. Chép `back-end/.env.example` thành `back-end/.env` và điền `TELEGRAM_BOT_TOKEN=<token>`. File `.env` không bao giờ được commit.
+3. Khởi động lại `server.py`. Log in `[notify] Telegram bot @<tên>`.
+4. Từng người (hoặc một nhóm có thêm bot) gửi `/start` cho bot. Bot trả lời chat id, và chat đó hiện ở trang **Notifications** (chỉ admin thấy) để thêm vào danh sách.
+5. Trên trang Notifications, cho mỗi người nhận chọn:
+   - loại tin muốn nhận;
+   - có ảnh / clip hay chỉ chữ;
+   - giờ im lặng (tin vẫn đến nhưng không kêu).
+6. Đặt giờ "ngoài giờ", giờ gửi tin tóm tắt, rồi bấm **Send a test** để thử.
+
+| Loại tin | Khi nào | Nội dung |
+|---|---|---|
+| Món bị mang ra ngoài | Hành trình kết thúc `gone`: người cầm không hiện ở camera nào trong 60 s | Món, người, lấy ở đâu lúc nào, ra khỏi hình ở đâu; clip (≤ 45 MB) hoặc ảnh; nút **Đúng / Sai** đánh giá clip ngay trong Telegram |
+| Lấy đồ ngoài giờ | Có lần lấy trong khung giờ đặt (ví dụ 22:00–06:00), hoặc vào cuối tuần | Camera, giờ, món, người; ảnh có vẽ đường đi |
+| Cảm biến kích hoạt | Cửa, chuyển động, cổng từ, cân kệ, nhiệt độ vượt ngưỡng | Tên, giá trị; ảnh của camera gắn với cảm biến |
+| Hệ thống | Camera mất hình quá N phút (rồi có lại), ổ đĩa còn dưới N GB, server bật / dừng | Camera nào, từ lúc nào, vì sao |
+| Tóm tắt cuối ngày | Một lần mỗi ngày, vào giờ đặt | Số lần lấy / đặt theo camera, số clip (chưa đánh giá), món bị mang ra ngoài, món không về chỗ cũ, lấy đồ ngoài giờ |
+
+- **Chống spam:** cùng một loại tin cho cùng một camera / cảm biến chỉ gửi tối đa một lần trong mỗi khoảng chờ (mặc định 5 phút). Các lần bị giữ lại được đếm và ghi vào tin kế tiếp.
+- **Bảo mật:** chỉ những chat nằm trong danh sách mới bấm được nút Đúng / Sai.
+- **Quyền riêng tư:** ảnh và clip người thật được gửi lên máy chủ Telegram. Người nhận nào không nên nhận hình thì chọn "Text only".
+- **Zalo chưa hỗ trợ:** muốn gửi tự động phải dùng Zalo Official Account (cần đăng ký, người nhận phải quan tâm OA, chỉ gửi được trong khoảng 7 ngày sau lần họ tương tác, ngoài khoảng đó phải dùng ZNS có phí).
 
 ## Công cụ
 
@@ -186,7 +223,7 @@ Chạy trong `back-end/`, bằng `.venv\Scripts\python.exe tools\<tên>.py`:
 ## Bảo mật và dữ liệu cá nhân
 
 - Server chưa có đăng nhập nên chỉ nghe trên `127.0.0.1`. Không mở ra mạng LAN trước khi thêm đăng nhập ở server.
-- `back-end/data/` chứa mật khẩu camera (`cameras.json`, dạng rõ), clip quay người thật, ngoại hình người (`identities.npz`) và chuyển động (`positions/`). Thư mục này **không bao giờ được commit**. Clip cũ tự xoá sau `--keep-days` ngày (mặc định 30), trừ clip đã đánh dấu Đúng.
+- `back-end/data/` chứa mật khẩu camera (`cameras.json`, dạng rõ), clip quay người thật, ngoại hình người (`identities.npz`), chuyển động (`positions/`) và danh sách người nhận thông báo (`notify.json`). Token bot Telegram nằm trong `back-end/.env`. Thư mục này **không bao giờ được commit**. Clip cũ tự xoá sau `--keep-days` ngày (mặc định 30), trừ clip đã đánh dấu Đúng.
 
 ## Tài liệu tham khảo
 
