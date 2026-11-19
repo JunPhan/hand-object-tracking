@@ -137,10 +137,8 @@ async def run(a, videos, names):
             if following.enabled():
                 await asyncio.to_thread(following.apply, w.session, t, frame, out, w.camera)
             jpeg = cams.display_jpeg(frame)
-            w.ring.append((t, jpeg, out.get("items") or []))
-            while w.ring and w.ring[0][0] < t - cams.RING_KEEP_S:
-                w.ring.popleft()
-            w._track_clip(t, jpeg, out)
+            w._feed(t, jpeg, out.get("items") or [])      # offline: every frame is analysed
+            w._track_clip(t, out.get("items") or [])
             events += [{**ev, "camera": w.camera["name"]} for ev in out.get("events") or ()]
             who = sorted(f"#{b['trackId']}" if b["trackId"] is not None else "#?" for b in out["boxes"])
             if seen.get(w.id) != who:
