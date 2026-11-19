@@ -44,7 +44,7 @@ Vì vậy đề tài chuyển sang một câu hỏi cụ thể và kiểm chứn
 ## Cách hoạt động
 
 ```
-camera RTSP ──► CameraWorker (mỗi camera một cái, ≤ 15 fps)
+camera RTSP ──► CameraWorker (mỗi camera một cái: hiển thị ≤ 25 fps, phân tích ≤ 15 fps)
                  │
                  ├─► GPU: YOLOv8-pose cho mọi camera trong một batch, ByteTrack riêng từng camera
                  │
@@ -157,7 +157,7 @@ Các cờ hay dùng:
 | `--item-path-keep 3`, `--item-keep 120` | Số giây đường đi / chấm của món đã xong còn hiện trên hình |
 | `--reid-model x1_0` | Model ReID lớn hơn (mặc định `x0_25`) |
 | `--pose-trt` | Pose chạy bằng TensorRT (build trước bằng `tools/export_trt.py`) |
-| `--max-cameras 2`, `--camera-fps 15` | Số camera chạy cùng lúc, số frame phân tích mỗi giây |
+| `--max-cameras 2`, `--camera-fps 15`, `--display-fps 25` | Số camera chạy cùng lúc, số frame phân tích mỗi giây, số frame hiển thị trên Monitor mỗi giây (tới mức camera gửi; clip vẫn 15) |
 
 **2. Thông báo Telegram (tuỳ chọn)**
 

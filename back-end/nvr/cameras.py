@@ -296,22 +296,46 @@ def journey_cuts(parts, ids, fps):
     return [(k, a, b + step) for k, a, b in merged]
 
 
-def _take(recent, budget, t):
-    """--camera-fps as a budget per second, not a gap between frames: an RTSP
-    camera at 15 fps delivers frames 3 ms to 100 ms apart, and "skip what comes
-    sooner than one gap" threw away a third of them (15 -> 10 fps).
-    recent: when the frames of the last second were taken. -> take frame t?"""
-    while recent and recent[0] <= t - 1.0:
-        recent.popleft()
-    if len(recent) >= budget:
+def display_fps():
+    """Frames a second on screen (--display-fps): the camera's own rate up to
+    that. Offline tools without the option: the analysis rate."""
+    return getattr(engine.cfg, "display_fps", None) or engine.cfg.camera_fps
+
+
+def clip_fps():
+    """Frames a second kept in the ring and in clips: --camera-fps (15), not
+    the screen's 25: a 180 s clip waits in memory as JPEG before it is written
+    (~240 MB at 15 fps, ~400 MB at 25) and the file grows with the rate."""
+    return engine.cfg.camera_fps
+
+
+class Rate:
+    """At most `fps` frames a second, spread out: a token bucket (refills at
+    fps, holds 0.3 s of frames). A camera at 25 under a cap of 15 gives 3
+    frames of every 5, evenly (gaps <= 81 ms); a camera at the cap whose frames
+    come 3 ms to 130 ms apart (RTSP) keeps ~95 % of them. A fixed gap between
+    frames cut 15 to 10 fps; a count per second took 15 in a row and then
+    nothing for 0.4 s (clips jerked once a second)."""
+
+    def __init__(self, fps):
+        self.fps = max(1e-3, float(fps))
+        self.burst = max(2.0, 0.3 * self.fps)
+        self.tokens, self.t = self.burst, None
+
+    def take(self, t):
+        if self.t is not None:
+            self.tokens = min(self.burst, self.tokens + max(0.0, t - self.t) * self.fps)
+        self.t = t
+        if self.tokens >= 1.0:
+            self.tokens -= 1.0
+            return True
         return False
-    recent.append(t)
-    return True
 
 
 class CameraWorker:
     """One camera, two loops on its frames:
-        _show()  every frame the camera sends (up to --camera-fps): JPEG, the
+        _show()  every frame the camera sends (up to --display-fps; the ring and
+                 clips keep up to --camera-fps of them): JPEG, the
                  ring and the clip being recorded, out to the viewers, with the
                  newest analysis's people and items drawn over it
         run()    as many frames as the models keep up with (same cap): people,
@@ -419,8 +443,7 @@ class CameraWorker:
     # ------------------------------------------------------------ the picture
     async def _show(self):
         seen = 0
-        budget = max(1, int(round(engine.cfg.camera_fps)))
-        recent = deque()
+        shown, kept = Rate(display_fps()), Rate(clip_fps())   # on screen / in the ring and clips
         while True:
             seq, frame, t, error = await asyncio.to_thread(self.source.next, seen, 1.0)
             if seq == seen or frame is None:
@@ -430,7 +453,7 @@ class CameraWorker:
                     self._finish_clip()  # the camera went quiet mid-clip
                 continue
             seen = seq
-            if not _take(recent, budget, t):
+            if not shown.take(t):
                 continue
             jpeg = await asyncio.to_thread(display_jpeg, frame)
             self.shown_at = time.time()
@@ -442,13 +465,15 @@ class CameraWorker:
             # people move: boxes from long ago would stand beside them (items keep
             # their state: where an item was put down stays true)
             boxes = latest["boxes"] if t - latest["t"] <= BOXES_MAX_AGE_S else []
-            self._feed(t, jpeg, items)
+            if kept.take(t):
+                self._feed(t, jpeg, items)
             self.hub.publish_frame(self.id, {"type": "camera_frame", "cameraId": self.id,
                                              "frameIndex": seq, "timestampMs": int(t * 1000),
                                              "boxes": boxes, "items": items}, jpeg)
 
     def _feed(self, t, jpeg, items):
-        """A frame on screen -> the ring (a clip's pre-roll) and the clip being recorded."""
+        """A frame on screen (up to clip_fps() of them) -> the ring (a clip's
+        pre-roll) and the clip being recorded."""
         self.ring.append((t, jpeg, items))
         while self.ring and self.ring[0][0] < t - RING_KEEP_S:
             self.ring.popleft()
@@ -461,8 +486,7 @@ class CameraWorker:
     # ------------------------------------------------------------ the analysis
     async def run(self):
         seen = 0
-        budget = max(1, int(round(engine.cfg.camera_fps)))
-        recent = deque()
+        rate = Rate(engine.cfg.camera_fps)
         timing = defaultdict(list)       # --debug-timing: ms per step since the last report
         timing_from = time.time()
         while True:
@@ -470,7 +494,7 @@ class CameraWorker:
             if seq == seen or frame is None:
                 continue                 # _show() reports a silent camera
             seen = seq
-            if not _take(recent, budget, t):
+            if not rate.take(t):
                 continue
             try:
                 await self._analyse(frame, t, time.time(), timing)
@@ -592,10 +616,10 @@ class CameraWorker:
         started_ms = int(clip["start"] * 1000)
         cid, rel = store.new_file(self.id, started_ms)
         path = os.path.join(store.data_dir, rel)
-        end = min(clip["end"], max(clip["frames"][-1][0] + 1 / engine.cfg.camera_fps, clip["start"] + 1))
+        end = min(clip["end"], max(clip["frames"][-1][0] + 1 / clip_fps(), clip["start"] + 1))
         try:
             await asyncio.to_thread(encode_mp4, clip["frames"], clip["start"], end,
-                                    engine.cfg.camera_fps, path)
+                                    clip_fps(), path)
         except Exception as e:  # a clip that can't be written must not stop the camera
             print(f"[camera] {self.camera['name']}: clip not saved: {e}")
             return
@@ -715,7 +739,7 @@ class ClipJoiner:
         task.add_done_callback(self.finishing.discard)
 
     async def _save_journey(self, parts, ids):
-        store, fps = self.hub.clips, engine.cfg.camera_fps
+        store, fps = self.hub.clips, clip_fps()
         clips = [clip for _, clip in parts]
         cuts = journey_cuts(clips, ids, fps)
         if not cuts:

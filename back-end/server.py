@@ -3,7 +3,8 @@ server.py — the dashboard's server: what people pick up in front of the
 cameras, and where they put it, for several cameras at once, around the clock.
 
     cameras (RTSP / HTTP-MJPEG, or USB on this machine)
-        -> one CameraWorker each (cameras): newest frame, --camera-fps cap
+        -> one CameraWorker each (cameras): every frame shown (--display-fps
+           cap), the newest analysed (--camera-fps cap)
         -> one GPU engine for all (engine): YOLOv8-pose batched across
            cameras, ByteTrack per camera
         -> the item following (following, tracking/) beside the engine: when a
@@ -581,6 +582,10 @@ def parse_args(argv=None):
     # Dashboard and cameras.
     p.add_argument("--camera-fps", type=float, default=15,
                    help="frames per second each camera is analysed at (the GPU is shared)")
+    p.add_argument("--display-fps", type=float, default=25,
+                   help="frames per second each camera is shown at on the Monitor, up to what it "
+                        "sends (its own loop: the picture never waits for the analysis); the ring "
+                        "and clips keep --camera-fps of them (memory, file size)")
     p.add_argument("--batch-wait-ms", type=float, default=4,
                    help="how long a GPU round waits for other cameras' frames")
     p.add_argument("--clip-seconds", type=float, default=10,
@@ -630,7 +635,7 @@ async def main():
     following.load_identities()          # everyone keeps their id across a restart
     hub = Hub(CameraStore(a.data_dir, a.max_cameras), ClipStore(a.data_dir))
 
-    print(f"pose: {a.yolo_weights}  device={a.device}  camera_fps={a.camera_fps}")
+    print(f"pose: {a.yolo_weights}  device={a.device}  camera_fps={a.camera_fps}  display_fps={a.display_fps}")
     if a.follow:
         print(f"items: followed anywhere in the picture, kept {a.item_keep:.0f}s; "
               "picks / put-downs: Hands23; item boxes: "
