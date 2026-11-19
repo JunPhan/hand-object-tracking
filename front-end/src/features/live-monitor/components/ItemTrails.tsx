@@ -1,4 +1,5 @@
 import type { ItemState, TrackedItem } from '../../../domain/types';
+import { itemNo } from '../../../domain/types';
 
 // What the end marker of an item's way says.
 const ENDED: Record<Exclude<ItemState, 'held'>, string> = {
@@ -51,7 +52,7 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
       {items.map((it) => {
         const [sx, sy] = it.path[0] ?? [0, 0];
         const now = it.path[it.path.length - 1];
-        const name = `item ${it.id}`; // the detector's guess at what it is stays in the tooltip: often wrong
+        const name = `item ${itemNo(it)}`; // the detector's guess at what it is stays in the tooltip: often wrong
         // still in hand: who holds it, where it came from, and how sure the server is that it is an item at all
         const who = it.trackId !== null ? `#${it.trackId}` : '#…';
         const holding = `${name} · ${who}${it.from ? ` · from ${it.from}` : ''}${it.certain ? '' : ' · unsure'}`;
@@ -60,7 +61,7 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
           <div key={it.id}>
             {it.path.length > 0 && (
               <span
-                title={it.from ? `Item ${it.id} came into this picture here, from ${it.from}` : `Item ${it.id} was taken from here`}
+                title={it.from ? `Item ${itemNo(it)} came into this picture here, from ${it.from}` : `Item ${itemNo(it)} was taken from here`}
                 className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
                 style={{ left: `${sx * 100}%`, top: `${sy * 100}%` }}
               >
@@ -124,7 +125,7 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
                     it.state === 'placed' ? 'bg-placed' : 'bg-ink'
                   }`}
                 >
-                  {it.path.length > 0 ? `${name} · ${ended ?? ENDED[it.state]}` : `${it.id}`}
+                  {it.path.length > 0 ? `${name} · ${ended ?? ENDED[it.state]}` : `${itemNo(it)}`}
                 </span>
               </div>
             )}

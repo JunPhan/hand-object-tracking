@@ -64,6 +64,9 @@ export interface SensorsApi {
   update(id: string, patch: SensorPatch): Promise<Sensor>; // fields left out stay as they are
   remove(id: string): Promise<void>;
   trigger(id: string): Promise<void>; // simulated sensors: trigger for a few seconds
+  // what a real device needs: its token, and the address it POSTs to (null while
+  // the server runs with --sensor-http off)
+  deviceAccess(id: string): Promise<{ token: string; url: string | null }>;
   events(): Promise<SensorEvent[]>; // newest first
 }
 

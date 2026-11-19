@@ -1,10 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Checkbox, Field, FormError, Input, Select } from '../../components/ui/Field';
-import { SENSOR_TYPE_ORDER, SENSOR_TYPES, sensorTopic } from '../../domain/sensors';
+import { SENSOR_TYPE_ORDER, SENSOR_TYPES } from '../../domain/sensors';
 import type { Camera, NewSensor, Sensor, SensorFeed, SensorType } from '../../domain/types';
+import { useSensors } from './sensorContext';
+
+const DEVICE_INTERVAL_S = 30; // how often the ESP32 sketch sends a reading
 
 interface SensorFormDialogProps {
   sensor: Sensor | null; // null = add a new one
@@ -21,20 +24,49 @@ export function SensorFormDialog({ sensor, cameras, onSave, onClose }: SensorFor
   const [cameraId, setCameraId] = useState(sensor?.cameraId ?? '');
   const [intervalText, setIntervalText] = useState(String(sensor?.intervalS ?? 2));
   const [threshold, setThreshold] = useState(sensor?.threshold !== null && sensor?.threshold !== undefined ? String(sensor.threshold) : '');
+  // the low limit: empty = none (a new humidity sensor starts at 30 %)
+  const [lowText, setLowText] = useState(
+    sensor?.thresholdLow !== null && sensor?.thresholdLow !== undefined ? String(sensor.thresholdLow) : '',
+  );
   const [enabled, setEnabled] = useState(sensor?.enabled ?? true);
   const [note, setNote] = useState(sensor?.note ?? '');
-  const [errors, setErrors] = useState<{ name?: string; interval?: string; threshold?: string }>({});
+  const [errors, setErrors] = useState<{ name?: string; interval?: string; threshold?: string; low?: string }>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { deviceAccess } = useSensors();
+  // a saved device's token and address (asked for, not listed: every browser gets the list)
+  const [access, setAccess] = useState<{ token: string; url: string | null } | null>(null);
+  const [accessError, setAccessError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const savedId = sensor?.id ?? null;
+  useEffect(() => {
+    if (!savedId || feed !== 'external') return;
+    let live = true;
+    deviceAccess(savedId).then(
+      (a) => live && setAccess(a),
+      (e: unknown) => live && setAccessError(e instanceof Error ? e.message : 'Could not read the token.'),
+    );
+    return () => {
+      live = false;
+    };
+  }, [savedId, feed, deviceAccess]);
 
   const info = SENSOR_TYPES[type];
   const thresholdInfo = info.threshold;
+  const lowInfo = info.low;
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const intervalS = Number(intervalText);
     const thresholdValue = threshold.trim() === '' ? (thresholdInfo?.fallback ?? null) : Number(threshold);
+    const lowValue = !lowInfo || lowText.trim() === '' ? null : Number(lowText);
     const found = {
+      low:
+        lowValue === null || (Number.isFinite(lowValue) && (thresholdValue === null || lowValue < thresholdValue))
+          ? undefined
+          : Number.isFinite(lowValue)
+            ? 'Use a value below the highest allowed one.'
+            : `Use a number of ${info.unit}, or leave it empty for no low limit.`,
       name: name.trim() ? undefined : 'Give the sensor a name.',
       interval: intervalS >= 0.5 && intervalS <= 60 ? undefined : 'Use 0.5 to 60 seconds.',
       threshold:
@@ -42,10 +74,10 @@ export function SensorFormDialog({ sensor, cameras, onSave, onClose }: SensorFor
           ? undefined
           : type === 'shelf_weight'
             ? 'Use a weight above 0 g.'
-            : 'Use a number of °C.',
+            : `Use a number of ${info.unit}.`,
     };
     setErrors(found);
-    if (found.name || found.interval || found.threshold) return;
+    if (found.name || found.interval || found.threshold || found.low) return;
     setBusy(true);
     setError(null);
     try {
@@ -57,6 +89,7 @@ export function SensorFormDialog({ sensor, cameras, onSave, onClose }: SensorFor
         cameraId: cameraId || null,
         intervalS,
         threshold: thresholdInfo ? thresholdValue : null,
+        thresholdLow: lowValue,
         enabled,
         note,
       });
@@ -66,8 +99,6 @@ export function SensorFormDialog({ sensor, cameras, onSave, onClose }: SensorFor
       setBusy(false);
     }
   };
-
-  const topic = sensor ? sensorTopic(sensor.id) : 'anomaly/sensors/<id, shown after saving>';
 
   return (
     <Dialog title={sensor ? `Edit sensor · ${sensor.name}` : 'Add sensor'} onClose={onClose} width={600}>
@@ -94,9 +125,12 @@ export function SensorFormDialog({ sensor, cameras, onSave, onClose }: SensorFor
             <Select
               value={type}
               onChange={(e) => {
-                setType(e.target.value as SensorType);
+                const next = e.target.value as SensorType;
+                setType(next);
                 setThreshold('');
-                setErrors((p) => ({ ...p, threshold: undefined }));
+                const lowFallback = SENSOR_TYPES[next].low?.fallback;
+                setLowText(lowFallback === null || lowFallback === undefined ? '' : String(lowFallback));
+                setErrors((p) => ({ ...p, threshold: undefined, low: undefined }));
               }}
             >
               {SENSOR_TYPE_ORDER.map((t) => (
@@ -107,24 +141,72 @@ export function SensorFormDialog({ sensor, cameras, onSave, onClose }: SensorFor
             </Select>
           </Field>
           <Field label="Readings come from">
-            <Select value={feed} onChange={(e) => setFeed(e.target.value as SensorFeed)}>
+            <Select
+              value={feed}
+              onChange={(e) => {
+                const next = e.target.value as SensorFeed;
+                setFeed(next);
+                // a device reports every 30 s (firmware/esp32-lab), the simulator every 2 s: left at the
+                // other's default, "offline after 3 missed readings" would flap online / offline
+                if (next === 'external' && intervalText.trim() === '2') setIntervalText(String(DEVICE_INTERVAL_S));
+                if (next === 'sim' && intervalText.trim() === String(DEVICE_INTERVAL_S)) setIntervalText('2');
+              }}
+            >
               <option value="sim">Simulated by the server (demo)</option>
-              <option value="external">A real device (MQTT / WebSocket)</option>
+              <option value="external">A real device (ESP32 over Wi-Fi)</option>
             </Select>
           </Field>
         </div>
 
         {feed === 'external' && (
-          <div className="space-y-1 border border-line bg-console p-3 text-[11px] text-dim">
+          <div className="space-y-2 border border-line bg-console p-3 text-[11px] text-dim">
             <div>
-              The device sends each reading to topic <span className="break-all text-ink">{topic}</span> as{' '}
-              <span className="text-ink">{'{"value": …, "battery": 0-100, "ts": ms}'}</span>, value{' '}
-              {info.kind === 'bool' ? 'true / false' : `a number in ${info.unit}`}.
+              The device POSTs each reading as JSON <span className="text-ink">{'{"value": …}'}</span> (
+              {info.kind === 'bool' ? 'true / false' : `a number in ${info.unit}`}; optional{' '}
+              <span className="text-ink">battery</span> 0-100) with header{' '}
+              <span className="text-ink">X-Sensor-Token</span>.
             </div>
-            <div>
-              Until an MQTT broker is set up, a device or bridge can send the same payload over the server&apos;s
-              WebSocket: <span className="text-ink">{'{"type": "sensor_reading", "sensorId": …, "payload": {…}}'}</span>.
-            </div>
+            {!sensor ? (
+              <div>Save the sensor first: its address and token show here then.</div>
+            ) : accessError ? (
+              <div className="text-alarm">{accessError}</div>
+            ) : !access ? (
+              <div>Reading the token…</div>
+            ) : (
+              <>
+                <div>
+                  Address:{' '}
+                  {access.url ? (
+                    <span className="break-all text-ink">{`${access.url}${sensor.id}`}</span>
+                  ) : (
+                    <span>
+                      the server is not taking device readings: it was started with{' '}
+                      <span className="text-ink">--sensor-http off</span>. Start it without that option (and let
+                      Python through the Windows firewall when it asks).
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>
+                    Token: <span className="break-all text-ink">{access.token}</span>
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(access.token).then(() => setCopied(true));
+                    }}
+                  >
+                    {copied ? 'Copied' : 'Copy token'}
+                  </Button>
+                </div>
+                <div>
+                  The ESP32 sketch (firmware/esp32-lab) finds the address by itself on any Wi-Fi it knows: only the
+                  sensor id and the token go in its secrets.h, once.
+                </div>
+                <div>Keep the token like a password: whoever has it can send readings for this sensor.</div>
+              </>
+            )}
           </div>
         )}
 
@@ -132,7 +214,11 @@ export function SensorFormDialog({ sensor, cameras, onSave, onClose }: SensorFor
           <Field
             label="Reading every (seconds)"
             error={errors.interval}
-            hint={feed === 'sim' ? 'How often the simulated device reports.' : 'Offline after 3 missed readings.'}
+            hint={
+              feed === 'sim'
+                ? 'How often the simulated device reports.'
+                : `As often as the device sends (the ESP32 sketch: ${DEVICE_INTERVAL_S} s). Offline after 3 missed readings.`
+            }
           >
             <Input
               inputMode="decimal"
@@ -157,6 +243,22 @@ export function SensorFormDialog({ sensor, cameras, onSave, onClose }: SensorFor
             </Field>
           )}
         </div>
+        {lowInfo && thresholdInfo && (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="hidden sm:block" />
+            <Field label={`${lowInfo.label} (${thresholdInfo.unit})`} error={errors.low} hint={lowInfo.hint}>
+              <Input
+                inputMode="decimal"
+                value={lowText}
+                placeholder="No low limit"
+                onChange={(e) => {
+                  setLowText(e.target.value);
+                  setErrors((p) => ({ ...p, low: undefined }));
+                }}
+              />
+            </Field>
+          </div>
+        )}
 
         <Field
           label="Record a clip on"

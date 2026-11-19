@@ -8,6 +8,7 @@ import type {
   CameraFrame,
   CameraHealth,
   DetectionBox,
+  ItemEvent,
   SensorEvent,
   SensorReading,
   SensorStatus,
@@ -45,6 +46,7 @@ interface Events {
   sensorStatus: { sensorId: string; status: SensorStatus };
   sensorEvent: SensorEvent;
   sensors: void;
+  itemEvent: { cameraId: string; event: ItemEvent };
   connection: ConnectionState;
 }
 
@@ -163,6 +165,9 @@ export function createServerClient() {
         break;
       case 'sensors_changed':
         emit('sensors', undefined);
+        break;
+      case 'item_event':
+        emit('itemEvent', { cameraId: msg.cameraId as string, event: msg.event as ItemEvent });
         break;
       case 'error': {
         // A server from before this request existed answers "unknown message

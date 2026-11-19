@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Button } from '../../components/ui/Button';
 import { FormError } from '../../components/ui/Field';
 import type { Camera, Clip, ClipReview, ItemState } from '../../domain/types';
+import { itemNo } from '../../domain/types';
 import { clipFileName, formatBytes, formatClipRange, formatClipTime, formatSeconds, REVIEW_LABEL } from './clipFormat';
 
 interface ClipDetailProps {
@@ -167,7 +168,7 @@ export function ClipDetail({ clip, camera, canReview, canDelete, getBlob, onRevi
               <div className="space-y-1">
                 {clip.items.map((it) => (
                   <div key={it.id} className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-dim">{`Item ${it.id} · ${it.trackId !== null ? `#${it.trackId}` : 'person not told'}${it.from ? ` · from ${it.from}` : ''}${it.certain ? '' : ' (unsure)'}`}</span>
+                    <span className="text-dim">{`Item ${itemNo(it)} · ${it.trackId !== null ? `#${it.trackId}` : 'person not told'}${it.from ? ` · from ${it.from}` : ''}${it.certain ? '' : ' (unsure)'}`}</span>
                     <button
                       type="button"
                       onClick={() => seekTo(it.pickOffsetMs)}

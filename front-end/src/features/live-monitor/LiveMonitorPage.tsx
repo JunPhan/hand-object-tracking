@@ -8,12 +8,15 @@ import { useCan } from '../auth/authContext';
 import { useCameraRegistry } from '../cameras/cameraRegistryContext';
 import { useClipLibrary } from '../clips/clipLibraryContext';
 import { clipShowsCamera } from '../clips/clipFilters';
+import { NO_SENSOR_LIVE, useSensors } from '../sensors/sensorContext';
+import { formatSensorValue } from '../../domain/sensors';
 import { CameraTile } from './components/CameraTile';
 import { ClipList } from './components/ClipList';
 import { ClipPlayerDialog } from './components/ClipPlayerDialog';
 import { EventLog } from './components/EventLog';
 import { OverlayToolbar } from './components/OverlayToolbar';
 import { StatusBar } from './components/StatusBar';
+import type { ClimateReading } from './components/StatusBar';
 import type { OverlayPrefs } from './overlayPrefs';
 import { useOverlayPrefs } from './overlayPrefs';
 import { useCameraFeed, useWatchCameras } from './useCameraFeed';
@@ -114,6 +117,28 @@ export function LiveMonitorPage() {
   const [overlay, setOverlay] = useOverlayPrefs();
   const [wallPrefs, setWallPrefs] = useWallPrefs();
   const [dragging, setDragging] = useState<string | null>(null);
+  const sensorBoard = useSensors();
+  // the room's temperature / humidity, on the status bar
+  const climate: ClimateReading[] = sensorBoard.sensors
+    .filter((s) => s.enabled && (s.type === 'temperature' || s.type === 'humidity'))
+    .map((s) => {
+      const live = sensorBoard.live[s.id] ?? NO_SENSOR_LIVE;
+      const kind = s.type === 'temperature' ? 'Temp' : 'Humidity';
+      return {
+        id: s.id,
+        label: s.location ? `${kind} · ${s.location}` : kind,
+        value: formatSensorValue(s.type, live.latest?.value),
+        alarm: live.latest?.alarm ?? null,
+        state:
+          live.status === 'offline'
+            ? 'offline'
+            : !live.latest
+              ? 'waiting'
+              : live.triggered
+                ? 'alarm'
+                : 'ok',
+      };
+    });
 
   const ordered = orderCameras(registry.cameras, wallPrefs.order);
   const candidates = wallPrefs.hideOff ? ordered.filter((c) => c.enabled) : ordered;
@@ -267,6 +292,7 @@ export function LiveMonitorPage() {
         camerasLive={on.filter((c) => healthOf(c).state === 'live').length}
         camerasOn={on.length}
         totalFps={on.reduce((sum, c) => sum + healthOf(c).fps, 0)}
+        climate={climate}
       />
       {registry.cameras.length > 0 && (
         <OverlayToolbar

@@ -15,6 +15,7 @@ export interface SensorBoard {
   update: (id: string, patch: SensorPatch) => Promise<Sensor>;
   remove: (id: string) => Promise<void>;
   trigger: (id: string) => Promise<void>;
+  deviceAccess: (id: string) => Promise<{ token: string; url: string | null }>;
 }
 
 export const SensorContext = createContext<SensorBoard | null>(null);

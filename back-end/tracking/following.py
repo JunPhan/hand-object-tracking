@@ -25,7 +25,9 @@ another's is followed there too, under the same id ("from": the camera it came
 from).
 """
 
+import json
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -110,6 +112,74 @@ def load_identities():
         print(f"[identity] {n} people remembered from {identities_file()}")
     except Exception as e:  # noqa: BLE001  a broken file: start afresh, keep it for a look
         print(f"[identity] could not read {identities_file()} ({e}); starting with nobody known")
+
+
+class DayNumbers:
+    """What people read for an item: Món 1, 2, 3... in the order items were
+    first picked up today (the id underneath stays the one across cameras and
+    days). Every camera asks the same table; kept in <data>/day_numbers.json
+    so a restart in the day goes on counting. An item still on its way at
+    midnight keeps yesterday's number."""
+
+    CARRY_S = 15 * 60                    # numbers of items asked for this lately survive midnight
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.path = None
+        self.day, self.next, self.nos = "", 1, {}     # item id -> [number, last asked (s)]
+
+    def _load(self):
+        data_dir = getattr(engine.cfg, "data_dir", None)
+        # the server has a data dir; an offline run (tools/run_video) counts in memory only:
+        # it must not take today's numbers from the lab
+        self.path = os.path.join(data_dir, "day_numbers.json") if data_dir else ""
+        if not self.path:
+            return
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                d = json.load(f)
+            self.day, self.next = d["day"], int(d["next"])
+            self.nos = {int(k): [int(v), 0.0] for k, v in d["numbers"].items()}
+        except (OSError, ValueError, KeyError):
+            pass
+
+    def _save(self):
+        if not self.path:
+            return
+        tmp = f"{self.path}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"day": self.day, "next": self.next,
+                           "numbers": {str(k): v[0] for k, v in self.nos.items()}}, f)
+            os.replace(tmp, self.path)
+        except OSError as e:
+            print(f"[items] day numbers not saved: {e}")
+
+    def of(self, item_id):
+        """The item's number today (given on first ask), or None for no item."""
+        if item_id is None:
+            return None
+        with self.lock:
+            if self.path is None:
+                self._load()
+            now, today = time.time(), time.strftime("%Y-%m-%d")
+            if today != self.day:            # midnight: count again, keep what is still on its way
+                self.day, self.next = today, 1
+                self.nos = {k: v for k, v in self.nos.items() if now - v[1] < self.CARRY_S}
+            got = self.nos.get(item_id)
+            if got is None:
+                got = self.nos[item_id] = [self.next, now]
+                self.next += 1
+                self._save()
+            got[1] = now
+            return got[0]
+
+
+day_numbers = DayNumbers()
+
+
+def day_no(item_id):
+    return day_numbers.of(item_id)
 
 
 def save_identities():
@@ -212,13 +282,15 @@ class SessionItems:
                       f"{ev['type']}{how}{where}")
         out["items"] = self.tracker.follow.snapshot(sw, sh)
         # this frame's item events, person ids as on every camera (tools/run_cameras writes them)
-        out["events"] = [{"t": ev["t"], "type": ev["type"], "item": ev.get("item"),
-                          "person": self._gid(ev["trackId"]),
+        out["events"] = [{"t": ev["t"], "type": ev["type"], "item": ev.get("item"), "no": day_no(ev.get("item")),
+                          "person": self._gid(ev["trackId"]), "fromCamera": ev.get("fromCamera"),
                           "x": None if "point" not in ev else round(ev["point"][0] / sw, 4),
                           "y": None if "point" not in ev else round(ev["point"][1] / sh, 4)}
                          for ev in events if ev["type"] in ("pick", "pick?", "placed", "carried_out", "carried_in")]
         if self.positions is not None:
             self._log_positions(t, camera, sw, sh)
+        for it in out["items"]:                  # Món 1, 2, 3... today (day_no)
+            it["no"] = day_no(it["id"])
         if self.ids is not None:                 # the person's id on every camera
             for it in out["items"]:
                 it["trackId"] = self._gid(it["trackId"])

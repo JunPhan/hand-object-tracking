@@ -34,3 +34,5 @@ coverage/
 # Temporary files
 *.tmp
 *.bak
+# ESP32 Wi-Fi password and sensor tokens
+firmware/**/secrets.h

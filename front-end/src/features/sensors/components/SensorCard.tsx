@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { SensorLive } from '../../../api/types';
 import { Badge } from '../../../components/ui/Badge';
 import { Sparkline } from '../../../components/ui/Sparkline';
-import { formatSensorValue, SENSOR_TYPES, sensorTopic } from '../../../domain/sensors';
+import { alarmText, formatSensorValue, SENSOR_TYPES } from '../../../domain/sensors';
 import type { Sensor } from '../../../domain/types';
 
 interface SensorCardProps {
@@ -58,10 +58,8 @@ export function SensorCard({ sensor, live, cameraName, actions }: SensorCardProp
         >
           {waitingText ? '—' : formatSensorValue(sensor.type, value)}
         </span>
-        {sensor.threshold !== null && info.threshold && (
-          <span className="text-[11px] text-dim">
-            {sensor.type === 'shelf_weight' ? `alarm at −${sensor.threshold} g` : `alarm above ${sensor.threshold} °C`}
-          </span>
+        {alarmText(sensor.type, sensor.threshold, sensor.thresholdLow) && (
+          <span className="text-[11px] text-dim">{alarmText(sensor.type, sensor.threshold, sensor.thresholdLow)}</span>
         )}
       </div>
 
@@ -71,7 +69,7 @@ export function SensorCard({ sensor, live, cameraName, actions }: SensorCardProp
         <Sparkline
           values={values}
           step={info.kind === 'bool'}
-          threshold={sensor.type === 'temperature' ? sensor.threshold : null}
+          threshold={sensor.type === 'temperature' || sensor.type === 'humidity' ? sensor.threshold : null}
           alarm={alarm}
         />
       )}
@@ -83,7 +81,7 @@ export function SensorCard({ sensor, live, cameraName, actions }: SensorCardProp
         )}
         {live.latest && <span className="tabular-nums">Last {clock(live.latest.ts)}</span>}
         {cameraName && <span>Records on {cameraName}</span>}
-        {sensor.feed === 'external' && <span className="break-all">{sensorTopic(sensor.id)}</span>}
+        {sensor.feed === 'external' && <span className="break-all">{`POST /sensors/${sensor.id}`}</span>}
       </div>
 
       {actions && <div className="flex flex-wrap gap-2 border-t border-line pt-3">{actions}</div>}

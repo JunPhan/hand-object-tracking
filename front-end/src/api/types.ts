@@ -62,6 +62,18 @@ export const NO_HEALTH: CameraHealth = {
 
 // ---------------------------------------------------------------- sensors
 // One reading, from any feed, after the server decided "triggered".
+// What happened to an item in one camera (server item_event), for the Monitor's log.
+export interface ItemEvent {
+  t: number; // server clock, seconds
+  type: 'pick' | 'placed' | 'carried_out' | 'carried_in';
+  item: number | null;
+  no?: number | null; // the item's number today (what people read)
+  person: number | null; // the person's id on every camera
+  x: number | null; // 0-1 in the picture, or null
+  y: number | null;
+  fromCamera: string | null; // carried_in: the camera it came from
+}
+
 export interface SensorReading {
   sensorId: string;
   ts: number; // ms
@@ -69,6 +81,7 @@ export interface SensorReading {
   unit: string | null;
   battery: number | null; // 0-100
   triggered: boolean;
+  alarm?: 'high' | 'low' | null; // temperature / humidity: which limit it is past
 }
 
 // waiting: no reading yet; offline: 3 intervals without one; disabled: turned off.

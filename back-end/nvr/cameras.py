@@ -629,7 +629,7 @@ class CameraWorker:
         for it in sorted(clip["items"].values(), key=lambda i: i["pickT"]):
             pick_ms = max(0, int((it["pickT"] - clip["start"]) * 1000))
             end_ms = None if it["endT"] is None else min(duration_ms, int((it["endT"] - clip["start"]) * 1000))
-            items.append({"id": it["id"], "trackId": it["trackId"], "state": it["state"],
+            items.append({"id": it["id"], "no": it.get("no"), "trackId": it["trackId"], "state": it["state"],
                           "certain": it["certain"], "pickOffsetMs": pick_ms, "endOffsetMs": end_ms,
                           "path": it["path"], "end": it["end"], "from": it.get("from"),
                           "endedIn": it.get("endedIn")})
@@ -656,7 +656,7 @@ def _describe(items, where=None):
                if it["endOffsetMs"] is not None else "vẫn đang cầm khi clip kết thúc")
         who = f"#{it['trackId']}" if it["trackId"] is not None else "chưa rõ"
         place = f" ({where(it)})" if where else ""
-        said.append(f"Món {it['id']} (người {who}): lấy lúc {mmss(it['pickOffsetMs'])}, {how}{place}")
+        said.append(f"Món {it.get('no') or it['id']} (người {who}): lấy lúc {mmss(it['pickOffsetMs'])}, {how}{place}")
     return "; ".join(said)
 
 
@@ -786,7 +786,8 @@ class ClipJoiner:
         items = []
         for m in sorted(merged.values(), key=lambda m: m["first"][1]["pickT"]):
             (w0, a), (w1, b) = m["first"], m["last"]
-            items.append({"id": b["id"], "trackId": b["trackId"] if b["trackId"] is not None else a["trackId"],
+            items.append({"id": b["id"], "no": b.get("no") or a.get("no"),
+                          "trackId": b["trackId"] if b["trackId"] is not None else a["trackId"],
                           "state": b["state"], "certain": a["certain"],
                           "pickOffsetMs": offset(a["pickT"]),
                           "endOffsetMs": None if b["endT"] is None else min(duration_ms, offset(b["endT"])),

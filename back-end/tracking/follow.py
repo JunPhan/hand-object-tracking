@@ -814,9 +814,9 @@ def draw(img, items):
                 dot = green if it["state"] == "placed" else (230, 230, 230)
                 cv2.circle(img, (x, y), 3 * k, (0, 0, 0), -1, cv2.LINE_AA)
                 cv2.circle(img, (x, y), 3 * k - 1, dot, -1, cv2.LINE_AA)
-                cv2.putText(img, str(it["id"]), (x + 4 * k, y - 3 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.4 * k,
+                cv2.putText(img, str(it.get("no") or it["id"]), (x + 4 * k, y - 3 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.4 * k,
                             (0, 0, 0), 3 * k, cv2.LINE_AA)
-                cv2.putText(img, str(it["id"]), (x + 4 * k, y - 3 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.4 * k,
+                cv2.putText(img, str(it.get("no") or it["id"]), (x + 4 * k, y - 3 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.4 * k,
                             dot, k, cv2.LINE_AA)
             continue
         held = it["state"] == "held"
@@ -832,7 +832,7 @@ def draw(img, items):
         cv2.line(img, (sx - d, sy - d), (sx + d, sy + d), red, k, cv2.LINE_AA)
         cv2.line(img, (sx - d, sy + d), (sx + d, sy - d), red, k, cv2.LINE_AA)
         box = it.get("box")
-        name = f"item {it['id']}"   # no detector guess on the picture: often wrong
+        name = f"item {it.get('no') or it['id']}"   # today's number; no detector guess: often wrong
         if box is not None:
             bx = (int(box[0] * w), int(box[1] * h), int(box[2] * w), int(box[3] * h))
             cv2.rectangle(img, bx[:2], bx[2:], (0, 0, 0), k + 2)

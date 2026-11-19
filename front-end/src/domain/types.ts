@@ -50,10 +50,16 @@ export type ClipReview = 'pending' | 'confirmed' | 'false_alarm';
 // held: in someone's hand now; placed: put down, where it still lies; gone:
 // carried out of the picture. returned / paid / lost: only in clips saved by
 // older versions.
+// The number people read for an item: today's (1, 2, 3...), else its id.
+export function itemNo(it: { id: number; no?: number | null }): number {
+  return it.no ?? it.id;
+}
+
 export type ItemState = 'held' | 'placed' | 'returned' | 'paid' | 'gone' | 'lost';
 
 export interface TrackedItem {
   id: number; // the same on every camera
+  no?: number | null; // what people read: item 1, 2, 3... picked up today (itemLabel)
   trackId: number | null; // the person who holds / took it (null: not told yet who they are)
   state: ItemState;
   certain: boolean; // a model saw the pick (else: inferred, e.g. from a put-down)
@@ -74,6 +80,7 @@ export interface TrackedItem {
 // An item whose way a clip shows; offsets from the clip's start.
 export interface ClipItem {
   id: number;
+  no?: number | null; // its number on the day it was picked up (older clips: none, the id shows)
   trackId: number | null;
   state: ItemState;
   certain: boolean;
@@ -123,7 +130,7 @@ export interface Clip {
 export type NewClip = Omit<Clip, 'id' | 'review' | 'reviewedBy' | 'reviewedAt'>;
 
 // IoT sensors the server runs next to the cameras (back-end/sensors.py).
-export type SensorType = 'door' | 'motion' | 'eas_gate' | 'shelf_weight' | 'temperature';
+export type SensorType = 'door' | 'motion' | 'eas_gate' | 'shelf_weight' | 'temperature' | 'humidity';
 // sim: the server plays the device (demo); external: a device or MQTT bridge
 // sends readings (topic anomaly/sensors/<id>, payload {value, unit?, battery?, ts?}).
 export type SensorFeed = 'sim' | 'external';
@@ -136,7 +143,8 @@ export interface Sensor {
   feed: SensorFeed;
   cameraId: string | null; // this camera cuts a clip when the sensor triggers
   intervalS: number; // how often a reading comes; 3 missed = offline
-  threshold: number | null; // shelf_weight: g dropped; temperature: max °C; else null
+  threshold: number | null; // shelf_weight: g dropped; temperature: max °C; humidity: max %RH; else null
+  thresholdLow: number | null; // temperature / humidity: alarm below this too (null: no low limit)
   enabled: boolean;
   note: string;
   createdAt: number;
@@ -144,7 +152,7 @@ export interface Sensor {
 
 export type NewSensor = Pick<
   Sensor,
-  'name' | 'location' | 'type' | 'feed' | 'cameraId' | 'intervalS' | 'threshold' | 'enabled' | 'note'
+  'name' | 'location' | 'type' | 'feed' | 'cameraId' | 'intervalS' | 'threshold' | 'thresholdLow' | 'enabled' | 'note'
 >;
 export type SensorPatch = Partial<NewSensor>;
 

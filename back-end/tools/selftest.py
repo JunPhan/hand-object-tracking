@@ -33,6 +33,9 @@ Across cameras (tracking/identity, made-up ReID looks):
   two items in hand in each of two cameras    -> matched by their colours
   saved and read back (a restart)             -> the same ids, item ids go on
 Notifications (nvr/notify, a stand-in Telegram): after hours, carried out, the review buttons
+A sensor device over HTTP (nvr/sensor_http): found by a UDP ask, readings with the token taken, a wrong token
+  refused; a temperature / humidity alarm (high or low) after 2 readings in a row, cleared with a margin
+Climate on Telegram: too high, back within limits (and for how long not), a device offline, the digest
 """
 
 import os
@@ -383,7 +386,126 @@ def main():
                          f"{'held' if tr is not None and tr.active else 'ended'})")
     ok = across_cameras(ok)
     ok = notifications(ok)
+    ok = sensor_device(ok)
+    ok = climate_notifications(ok)
     raise SystemExit(0 if ok else 1)
+
+
+def sensor_device(ok):
+    """An ESP32's readings over the sensor HTTP port, on 127.0.0.1."""
+    import asyncio
+    import json as js
+    import tempfile
+    import urllib.error
+    import urllib.request
+
+    from nvr.sensor_http import SensorHttp
+    from nvr.sensors import SensorHub, SensorStore
+
+    tmp = tempfile.mkdtemp()
+    seen = []
+
+    def post(port, sid, token, body):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/sensors/{sid}", data=js.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "X-Sensor-Token": token})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    async def scene():
+        hub = SensorHub(tmp, SensorStore(tmp), seen.append, lambda *a: "camera off", lambda cid: False)
+        hub.start()
+        humid = hub.save({"name": "Lab humidity", "type": "humidity", "feed": "external", "intervalS": 30})
+        temp = hub.save({"name": "Lab temperature", "type": "temperature", "feed": "external",
+                         "intervalS": 30, "threshold": 35})
+        http = SensorHttp(hub, asyncio.get_running_loop(), "127.0.0.1", 0)
+        port = http.httpd.server_address[1]
+        http.start()
+        token = hub.token_of(humid["id"])
+
+        def discover():                  # what the ESP32 does on a new Wi-Fi
+            import socket
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+                u.settimeout(2)
+                u.sendto(b"LAB-SENSORS?", ("127.0.0.1", port))
+                return u.recvfrom(64)[0].decode()
+        found = await asyncio.to_thread(discover)
+
+        async def send(sid, tok, value):
+            return await asyncio.to_thread(post, port, sid, tok, {"value": value})
+        # one 72 alone (a DHT11's odd reading): nothing; 72, 73: too humid; 68.5 is
+        # within the 3 % margin; 66.9, 66.5: back; 29, 28: too dry (low limit 30);
+        # 31 is within the margin; 34, 35: back
+        codes = [await send(humid["id"], token, v) for v in (60.0, 72.0, 60.0, 72.0, 73.0, 68.5, 66.9, 66.5, 29.0, 28.0, 31.0, 34.0, 35.0)]
+        wrong = await send(humid["id"], "nope", 50.0)
+        other = await send(temp["id"], token, 30.0)            # the humidity's token on the temperature
+        ttok = hub.token_of(temp["id"])
+        temps = [await send(temp["id"], ttok, v) for v in (35.5, 35.8, 34.6, 33.9, 33.5)]
+        http.stop()
+        await hub.stop()
+        return humid, codes, wrong, other, temps, found
+
+    humid, codes, wrong, other, temps, found = asyncio.run(scene())
+    flips = [(e["event"]["sensorName"], e["event"]["kind"], e["event"]["value"], e["event"].get("alarm"))
+             for e in seen if e["type"] == "sensor_event" and e["event"]["kind"] in ("triggered", "cleared")]
+    listed_token = any("token" in m.get("reading", {}) for m in seen)
+    good = (found.split()[0] == "LAB-SENSORS" and found.split()[1] == "127.0.0.1" and codes == [204] * 13 and wrong == 401 and other == 401 and temps == [204] * 5 and not listed_token
+            and "token" not in humid
+            and flips == [("Lab humidity", "triggered", 73.0, "high"), ("Lab humidity", "cleared", 66.5, None),
+                          ("Lab humidity", "triggered", 28.0, "low"), ("Lab humidity", "cleared", 35.0, None),
+                          ("Lab temperature", "triggered", 35.8, "high"), ("Lab temperature", "cleared", 33.5, None)])
+    return check(ok, good, f"sensor device over HTTP: found by broadcast ({found!r}), readings {codes + temps}, wrong token {wrong}, another "
+                           f"sensor's token {other}; an alarm after 2 readings in a row, high and low, cleared with a margin: {flips}")
+
+
+def climate_notifications(ok):
+    """nvr/notify's temperature / humidity messages: too high, back (with how
+    long), a device without readings for offlineMinutes, the digest's lines."""
+    import time
+    import types
+
+    from nvr import notify
+
+    sent = []
+    sensors = {"h1": {"id": "h1", "name": "Lab humidity", "type": "humidity", "threshold": 70.0,
+                      "thresholdLow": 30.0, "intervalS": 30.0, "enabled": True}}
+    hub = types.SimpleNamespace(sensors=types.SimpleNamespace(store=types.SimpleNamespace(get=sensors.get)))
+    n = object.__new__(notify.Notifier)
+    n.hub, n.tg = hub, object()
+    n.settings = {"enabled": True, "offlineMinutes": 2, "cooldownMinutes": 5,
+                  "recipients": [{"kinds": list(notify.KINDS)}]}
+    n.last_sent, n.held, n.sensors_off, n.alarm_since, n.climate, n.climate_day = {}, {}, {}, {}, {}, ""
+    n.queue = types.SimpleNamespace(put_nowait=lambda m: sent.append(m[1]))
+    t0 = time.time() - 3600
+
+    def reading(dt, value, on):
+        n.on_broadcast({"type": "sensor_reading", "reading": {"sensorId": "h1", "ts": (t0 + dt) * 1000,
+                                                              "value": value, "triggered": on}})
+
+    def event(dt, kind, value, alarm=None):
+        n.on_broadcast({"type": "sensor_event", "event": {"sensorId": "h1", "sensorName": "Lab humidity",
+                        "type": "humidity", "kind": kind, "value": value, "alarm": alarm,
+                        "ts": (t0 + dt) * 1000, "message": "", "cameraId": None}})
+    reading(0, 61.0, False)
+    reading(30, 73.0, True)
+    event(30, "triggered", 73.0, "high")
+    for k in range(1, 50):                       # 25 min too humid
+        reading(30 + 30 * k, 74.0, True)
+    reading(1530, 66.0, False)
+    event(1530, "cleared", 66.0)
+    event(1600, "offline", None)
+    n.sensors_off["h1"] = (time.time() - 200, False)   # offline for 200 s now (> 2 min)
+    n._check_sensors()
+    event(1900, "online", 60.0)
+    lines = n._climate_lines()
+    good = (len(sent) == 4 and "Độ ẩm cao" in sent[0] and "73 %" in sent[0] and "trên ngưỡng 70 %" in sent[0]
+            and "về bình thường" in sent[1] and "25 phút" in sent[1]
+            and "mất kết nối" in sent[2] and "có số đo lại" in sent[3]
+            and lines == ["Độ ẩm (Lab humidity): 61–74 %, vượt ngưỡng 25 phút"])
+    return check(ok, good, f"climate notifications: too humid, back after 25 min, offline, back online "
+                           f"({len(sent)} messages); digest: {lines}")
 
 
 def notifications(ok):

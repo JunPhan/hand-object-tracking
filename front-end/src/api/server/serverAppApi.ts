@@ -84,7 +84,8 @@ type ServerSensor = Sensor & SensorLive & { topic: string };
 
 function toSensor(listed: ServerSensor): Sensor {
   const { id, name, location, type, feed, cameraId, intervalS, threshold, enabled, note, createdAt } = listed;
-  return { id, name, location, type, feed, cameraId, intervalS, threshold, enabled, note, createdAt };
+  const thresholdLow = listed.thresholdLow ?? null;
+  return { id, name, location, type, feed, cameraId, intervalS, threshold, thresholdLow, enabled, note, createdAt };
 }
 
 function toSensorListing(list: ServerSensor[]): SensorListing {
@@ -120,6 +121,11 @@ export const serverSensorsApi: SensorsApi = {
   async trigger(id) {
     await requireSession('sensors.test');
     await client().request('trigger_sensor', { id });
+  },
+
+  async deviceAccess(id) {
+    await requireSession('sensors.manage');
+    return client().request<{ token: string; url: string | null }>('get_sensor_token', { id });
   },
 
   async events() {

@@ -14,8 +14,9 @@ cameras, and where they put it, for several cameras at once, around the clock.
         -> picture + people + items on the move to every browser that watches,
            and an H.264 clip on disk of each item's way, the path drawn on it
            (at most --clip-max-seconds)
-    sensors (sensors): door, motion, EAS gate, shelf weight, temperature;
-        simulated here or sent by a device; a sensor linked to a camera makes
+    sensors (sensors): door, motion, EAS gate, shelf weight, temperature,
+        humidity; simulated here or sent by a device (sensor_http: an ESP32
+        POSTs readings, --sensor-http); a sensor linked to a camera makes
         it cut a clip when it triggers
     data (store, sensors): <data-dir>/cameras.json, clips.json, clips/...,
         sensors.json, sensor_events.jsonl
@@ -53,7 +54,9 @@ Protocol (WebSocket, JSON text + binary)
        delete_clip {id}
        list_sensors                      -> [sensor + topic, status, triggered, latest, history]
        save_sensor {sensor}              -> sensor   (type: door|motion|eas_gate|shelf_weight|
-                                            temperature; feed: sim|external; cameraId: clip on trigger)
+                                            temperature|humidity; feed: sim|external; cameraId: clip on trigger)
+       get_sensor_token {id}             -> {token, url}: what a device needs (nvr/sensor_http; url null
+                                            with --sensor-http off)
        delete_sensor {id} | trigger_sensor {id} (simulated: "Trigger now")
        list_sensor_events                -> [event], newest first
        get_notify                        -> {settings, tokenSet, bot, error, chats, kinds}: Telegram
@@ -69,6 +72,8 @@ Protocol (WebSocket, JSON text + binary)
        cameras_changed | clip_saved {clip} | clip_changed {clip} | clip_deleted {id}
        sensor_reading {reading, triggered} | sensor_status {sensorId, status} |
        sensor_event {event} | sensors_changed
+       item_event {cameraId, event {t, type: pick|placed|carried_out|carried_in, item, person,
+           x, y (0-1, or null), fromCamera}}   what happened to an item, for the Monitor's event log
 
   "Test connection" (one stream, its own session):
        start_session {source {kind: rtsp|usb, url, cameraId?}} -> session_started {sessionId}
@@ -120,6 +125,7 @@ import websockets  # noqa: E402
 from nvr import positions  # noqa: E402
 from nvr.notify import Notifier  # noqa: E402
 from nvr.cameras import CameraWorker, ClipJoiner, StreamSource, describe, display_jpeg, list_usb_cameras  # noqa: E402
+from nvr.sensor_http import SensorHttp  # noqa: E402
 from nvr.sensors import SensorHub, SensorStore  # noqa: E402
 from nvr.store import (STREAM_SCHEMES, USB_PATTERN, CameraStore, ClipStore,  # noqa: E402
                        json_default, public_camera, unredact)
@@ -129,6 +135,7 @@ from tracking import following  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(HERE, "model")          # pose + item model weights
 OUTBOX_LIMIT = 500           # queued JSON messages per viewer before the oldest go
+ITEM_EVENTS_SHOWN = ("pick", "placed", "carried_out", "carried_in")   # item_event to the browsers
 DROPPED_PRINTED = 5          # unsendable messages printed per viewer (the rest only counted)
 RETENTION_EVERY_S = 3600
 IDENTITIES_EVERY_S = 60       # how often what each person looks like is saved (tracking/identity)
@@ -219,6 +226,7 @@ class Hub:
         self.joiner = ClipJoiner(self)   # one clip per item journey across cameras
         self.viewers = set()
         self.sensors = None          # SensorHub, set in main()
+        self.sensor_http = None      # nvr/sensor_http.SensorHttp (--sensor-http), set in main()
 
     def sensor_clip(self, camera_id, label, sensor_name):
         """A linked sensor fired: its camera cuts a clip, if it is running."""
@@ -290,7 +298,12 @@ class Hub:
                 print(f"[notify] {e}")
 
     def on_item_events(self, worker, t, events, jpeg, items):
-        """A camera's item events of one analysed frame (cameras.CameraWorker)."""
+        """A camera's item events of one analysed frame (cameras.CameraWorker):
+        to every browser (the Monitor's event log) and to the notifier."""
+        for ev in events:
+            if ev["type"] in ITEM_EVENTS_SHOWN:
+                self.broadcast({"type": "item_event", "cameraId": worker.id,
+                                "event": {k: ev.get(k) for k in ("t", "type", "item", "no", "person", "x", "y", "fromCamera")}})
         if self.notifier is not None:
             try:
                 self.notifier.on_item_events(worker, t, events, jpeg, items)
@@ -345,6 +358,12 @@ async def handle_request(hub, viewer, msg):
         return hub.sensors.list()
     if kind == "list_sensor_events":
         return hub.sensors.recent_events()
+    if kind == "get_sensor_token":
+        try:
+            token = hub.sensors.token_of(msg.get("id"))
+        except ValueError as e:
+            raise RequestError(str(e)) from None
+        return {"token": token, "url": hub.sensor_http.url() if hub.sensor_http else None}
     if kind in ("save_sensor", "delete_sensor", "trigger_sensor", "sensor_reading"):
         try:
             if kind == "save_sensor":
@@ -552,6 +571,10 @@ def parse_args(argv=None):
     p.add_argument("--host", default="127.0.0.1",
                    help="keep 127.0.0.1 until the server checks accounts")
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--sensor-http", metavar="HOST:PORT", default="0.0.0.0:8766",
+                   help="where sensor devices (an ESP32 on the Wi-Fi) send readings over plain HTTP "
+                        "(nvr/sensor_http): readings only, each with its sensor's token, so it faces the "
+                        "LAN while the WebSocket stays on --host; 'off' to close it")
     p.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     p.add_argument("--conf", type=float, default=0.4, help="person detection confidence")
     # The item following (following, tracking/).
@@ -655,6 +678,10 @@ async def main():
     hub.notifier.start()
     hub.start_all()
     hub.sensors.start()
+    if a.sensor_http and a.sensor_http.lower() != "off":
+        host, _, port = a.sensor_http.rpartition(":")
+        hub.sensor_http = SensorHttp(hub.sensors, asyncio.get_running_loop(), host or "0.0.0.0", int(port))
+        hub.sensor_http.start()
     await hub.expire_clips(a.keep_days)
 
     async def retention():
@@ -677,6 +704,8 @@ async def main():
         keeper.cancel()
         rememberer.cancel()
         await hub.notifier.stop()
+        if hub.sensor_http:
+            hub.sensor_http.stop()
         await hub.sensors.stop()
         await hub.stop_all()     # clips being recorded are written out
         following.save_identities()

@@ -9,13 +9,17 @@ for each would be muted within a day. So only these, each as it happens:
                  within the wait); with a picture and the clip, sent
                  GONE_CONFIRM_S later unless the item is back in a hand
     after_hours  someone picked something up outside working hours
-    sensor       a sensor triggered (door, EAS gate, shelf weight...),
-                 with the linked camera's picture
-    system       a camera without picture for --offlineMinutes, the disk
-                 getting full, the server started / stopped
+    sensor       a sensor triggered (door, EAS gate, shelf weight, too hot /
+                 humid / dry...), with the linked camera's picture; a
+                 temperature or humidity back within limits, and for how long
+                 it was not
+    system       a camera without picture, or a sensor device without
+                 readings, for --offlineMinutes; the disk getting full, the
+                 server started / stopped
 
 and once a day a digest: picks and put-downs per camera, items carried out,
-items not put back where they were taken from, clips still to review.
+items not put back where they were taken from, clips still to review, and
+each temperature / humidity sensor's lowest, highest and minutes out of limits.
 
 Who gets what is in <data-dir>/notify.json (the Notifications page): each
 recipient is a Telegram chat (a person who sent /start to the bot, or a group
@@ -43,6 +47,12 @@ import cv2
 import numpy as np
 
 KINDS = ("gone", "after_hours", "sensor", "system", "digest")
+CLIMATE = {"temperature": ("Nhiệt độ", "°C"), "humidity": ("Độ ẩm", "%")}   # sensor type -> (words, unit)
+
+
+def _num(v):
+    """26.4 -> "26,4"; 61.0 -> "61" (Vietnamese decimals)."""
+    return f"{v:.1f}".rstrip("0").rstrip(".").replace(".", ",") if isinstance(v, (int, float)) else str(v)
 KIND_VI = {"gone": "món bị mang ra khỏi mọi camera", "after_hours": "lấy đồ ngoài giờ",
            "sensor": "cảm biến kích hoạt", "system": "sự cố hệ thống", "digest": "tóm tắt cuối ngày"}
 API = "https://api.telegram.org/bot{token}/{method}"
@@ -175,6 +185,10 @@ class Notifier:
         self.last_sent = {}                   # (kind, key) -> time
         self.held = {}                        # (kind, key) -> [count, first, last time] held back since
         self.offline = {}                     # camera id -> (since, notified)
+        self.sensors_off = {}                 # sensor id -> (since, notified): a device without readings
+        self.alarm_since = {}                 # sensor id -> when its temperature / humidity alarm began
+        self.climate = {}                     # sensor id -> today's {min, max, alarm_s, last_ts, last_on}
+        self.climate_day = ""
         self.notified_items = deque(maxlen=500)
         self.gone_confirm_s = GONE_CONFIRM_S
         self.pending_gone = {}                # clip id -> (TimerHandle, clip, items) of a "carried out" not sent yet
@@ -242,8 +256,16 @@ class Notifier:
         kind = msg.get("type")
         if kind == "clip_saved":
             self._clip_saved(msg["clip"])
-        elif kind == "sensor_event" and msg["event"].get("kind") == "triggered":
-            self._sensor(msg["event"])
+        elif kind == "sensor_event":
+            ev = msg["event"]
+            if ev.get("kind") == "triggered":
+                self._sensor(ev)
+            elif ev.get("kind") == "cleared":
+                self._sensor_cleared(ev)
+            elif ev.get("kind") in ("offline", "online"):
+                self._sensor_link(ev)
+        elif kind == "sensor_reading":
+            self._climate_stats(msg["reading"])
         elif kind == "camera_status":
             self._camera_status(msg["cameraId"], msg["status"])
 
@@ -258,7 +280,7 @@ class Notifier:
         picks = [ev for ev in events if ev["type"] == "pick"]
         if picks and self._after_hours(time.localtime(t)):
             self.after_hours += len(picks)
-            who = ", ".join(f"món {ev['item']} (người #{ev['person'] if ev['person'] is not None else '?'})"
+            who = ", ".join(f"món {ev.get('no') or ev['item']} (người #{ev['person'] if ev['person'] is not None else '?'})"
                             for ev in picks)
             text = (f"<b>Lấy đồ ngoài giờ</b>\n{html.escape(name)}, {time.strftime('%H:%M:%S', time.localtime(t))}: "
                     f"{html.escape(who)}")
@@ -307,7 +329,7 @@ class Notifier:
             out = ("" if it.get("endOffsetMs") is None else
                    time.strftime("%H:%M:%S", time.localtime(at + it["endOffsetMs"] / 1000)))
             who = f"#{it['trackId']}" if it.get("trackId") is not None else "chưa rõ"
-            lines.append(f"Món {it['id']}, người {who}: lấy ở {html.escape(pick_cam)} lúc {took}"
+            lines.append(f"Món {it.get('no') or it['id']}, người {who}: lấy ở {html.escape(pick_cam)} lúc {took}"
                          + (f", ra khỏi hình ở {html.escape(end_cam)} lúc {out}" if out else ""))
         text = "<b>Món bị mang ra khỏi mọi camera</b>\n" + "\n".join(lines)
         path = self.hub.clips.file_path(self.hub.clips.get(clip["id"]))
@@ -316,8 +338,12 @@ class Notifier:
                   photo=lambda: _frame_at(path, end_ms - 1000), video=path, review=clip["id"])
 
     def _sensor(self, ev):
-        text = (f"<b>Cảm biến kích hoạt</b>\n{html.escape(ev['sensorName'])}: {html.escape(ev['message'])}"
-                + (f" ({ev['value']})" if ev.get("value") not in (None, True, False) else ""))
+        if ev.get("type") in CLIMATE:
+            self.alarm_since[ev["sensorId"]] = ev["ts"] / 1000
+            text = self._climate_alarm_text(ev)
+        else:
+            text = (f"<b>Cảm biến kích hoạt</b>\n{html.escape(ev['sensorName'])}: {html.escape(ev['message'])}"
+                    + (f" ({ev['value']})" if ev.get("value") not in (None, True, False) else ""))
         worker = self.hub.workers.get(ev.get("cameraId")) if ev.get("cameraId") else None
         photo = None
         if worker is not None and worker.ring:
@@ -325,6 +351,88 @@ class Notifier:
             photo = (lambda jpeg=jpeg, items=items: _drawn(jpeg, items))
             text += f"\nCamera: {html.escape(worker.camera['name'])}"
         self.send("sensor", text, key=ev["sensorId"], photo=photo)
+
+    # ---------------------------------------------------------- temperature / humidity
+    def _limits(self, sid):
+        """(high, low) of a sensor now, or (None, None)."""
+        sensor = self.hub.sensors.store.get(sid) if getattr(self.hub, "sensors", None) else None
+        if not sensor:
+            return None, None
+        from nvr.sensors import low_limit
+        return sensor.get("threshold"), low_limit(sensor)
+
+    def _climate_alarm_text(self, ev):
+        what, unit = CLIMATE[ev["type"]]
+        high, low = self._limits(ev["sensorId"])
+        low_side = ev.get("alarm") == "low"
+        limit = low if low_side else high
+        return (f"<b>{what} {'thấp' if low_side else 'cao'}</b>\n{html.escape(ev['sensorName'])}: "
+                f"{_num(ev['value'])} {unit}"
+                + (f" ({'dưới' if low_side else 'trên'} ngưỡng {_num(limit)} {unit})" if limit is not None else ""))
+
+    def _sensor_cleared(self, ev):
+        """A temperature / humidity back within limits: said once its alarm was."""
+        since = self.alarm_since.pop(ev["sensorId"], None)
+        if ev.get("type") not in CLIMATE or since is None:
+            return
+        what, unit = CLIMATE[ev["type"]]
+        minutes = max(1, round((ev["ts"] / 1000 - since) / 60))
+        self.send("sensor", f"{what} đã về bình thường\n{html.escape(ev['sensorName'])}: {_num(ev['value'])} {unit} "
+                            f"(vượt ngưỡng {minutes} phút)", key=f"{ev['sensorId']}-ok", cooldown=False)
+
+    def _sensor_link(self, ev):
+        """A sensor device stopped / started sending: a message after
+        --offlineMinutes (_check_sensors), and when it is back."""
+        sid = ev["sensorId"]
+        if ev["kind"] == "offline":
+            self.sensors_off.setdefault(sid, (ev["ts"] / 1000, False))
+            self.alarm_since.pop(sid, None)          # its alarm ended with it
+            return
+        since, notified = self.sensors_off.pop(sid, (None, False))
+        if notified:
+            gone_min = (ev["ts"] / 1000 - since) / 60
+            self.system(f"{html.escape(ev['sensorName'])} có số đo lại (mất {gone_min:.0f} phút).", key=f"sensor-{sid}-back")
+
+    def _check_sensors(self):
+        limit = self.settings["offlineMinutes"] * 60
+        for sid, (since, notified) in list(self.sensors_off.items()):
+            if not notified and time.time() - since >= limit:
+                self.sensors_off[sid] = (since, True)
+                sensor = self.hub.sensors.store.get(sid) if getattr(self.hub, "sensors", None) else None
+                if sensor is None or not sensor.get("enabled", True):
+                    self.sensors_off.pop(sid, None)
+                    continue
+                self.system(f"<b>{html.escape(sensor['name'])} mất kết nối</b>: không có số đo từ "
+                            f"{time.strftime('%H:%M', time.localtime(since))} (thiết bị tắt, mất Wi-Fi hoặc hết pin?)",
+                            key=f"sensor-{sid}")
+
+    def _climate_stats(self, reading):
+        """Today's lowest / highest and time out of limits, per temperature /
+        humidity sensor, for the digest."""
+        sid, ts, value = reading["sensorId"], reading["ts"] / 1000, reading["value"]
+        sensor = self.hub.sensors.store.get(sid) if getattr(self.hub, "sensors", None) else None
+        if sensor is None or sensor["type"] not in CLIMATE or isinstance(value, bool):
+            return
+        day = time.strftime("%Y-%m-%d", time.localtime(ts))
+        if day != self.climate_day:
+            self.climate_day, self.climate = day, {}
+        st = self.climate.setdefault(sid, {"min": value, "max": value, "alarm_s": 0.0, "last_ts": None,
+                                           "last_on": False})
+        st["min"], st["max"] = min(st["min"], value), max(st["max"], value)
+        if st["last_on"] and st["last_ts"] is not None:      # out of limits since the last reading
+            st["alarm_s"] += min(ts - st["last_ts"], 3 * sensor["intervalS"])
+        st["last_ts"], st["last_on"] = ts, bool(reading["triggered"])
+
+    def _climate_lines(self):
+        lines = []
+        for sid, st in self.climate.items():
+            sensor = self.hub.sensors.store.get(sid) if getattr(self.hub, "sensors", None) else None
+            if sensor is None:
+                continue
+            what, unit = CLIMATE[sensor["type"]]
+            lines.append(f"{what} ({html.escape(sensor['name'])}): {_num(st['min'])}–{_num(st['max'])} {unit}, "
+                         + (f"vượt ngưỡng {st['alarm_s'] / 60:.0f} phút" if st["alarm_s"] >= 30 else "luôn trong ngưỡng"))
+        return lines
 
     def _camera_status(self, cid, status):
         camera = self.hub.cameras.get(cid)
@@ -347,6 +455,7 @@ class Notifier:
             try:
                 if self.settings["enabled"]:
                     self._check_cameras()
+                    self._check_sensors()
                     self._check_disk()
                     self._check_digest()
             except Exception as e:  # noqa: BLE001  the watch must go on
@@ -406,6 +515,7 @@ class Notifier:
         lines.append(f"Món không về chỗ cũ: {moved}")
         if self.after_hours:
             lines.append(f"Lấy đồ ngoài giờ: {self.after_hours}")
+        lines += self._climate_lines()
         down = [self.hub.cameras.get(cid) for cid in self.offline]
         if down:
             lines.append("Đang mất hình: " + ", ".join(html.escape(c["name"]) for c in down if c))

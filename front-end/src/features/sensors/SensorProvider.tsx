@@ -95,6 +95,7 @@ export function SensorProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const trigger = useCallback((id: string) => appApi.sensors.trigger(id), []);
+  const deviceAccess = useCallback((id: string) => appApi.sensors.deviceAccess(id), []);
 
   const value = useMemo(
     () => ({
@@ -108,8 +109,9 @@ export function SensorProvider({ children }: { children: ReactNode }) {
       update,
       remove,
       trigger,
+      deviceAccess,
     }),
-    [sensors, live, events, loading, error, create, update, remove, trigger],
+    [sensors, live, events, loading, error, create, update, remove, trigger, deviceAccess],
   );
   return <SensorContext.Provider value={value}>{children}</SensorContext.Provider>;
 }
