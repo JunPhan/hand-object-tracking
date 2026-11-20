@@ -373,6 +373,7 @@ Chạy trong `back-end/`, bằng `.venv\Scripts\python.exe tools\<tên>.py`:
 | `run_video.py VIDEO --start 95 --end 178` | Chạy offline trên một video, cho cùng kết quả mỗi lần; xuất video có vẽ và `events.jsonl` |
 | `run_cameras.py A.mp4 B.mp4 --debug-identity` | Chạy offline nhiều bản ghi qua đúng code của server (id qua camera, clip ghép); xuất `events.csv` |
 | `score.py events.csv truth.csv` | So với đáp án ghi tay (`time_s,camera,type,item,person`): độ chính xác lấy / đặt theo camera, và mỗi món / mỗi người giữ được một id hay bị tách, bị gộp |
+| `report_charts.py --camera "Camera 3"` | Vẽ biểu đồ cho báo cáo từ `data/positions` và `data/clips.json` (giờ lấy đồ, thời gian cầm, cách kết thúc, heatmap chỗ lấy / đặt, đường đi, khoảng cách lấy → đặt, nguồn điểm, mật độ điểm, clip Đúng / Sai, hành trình mỗi id người) ra `data/report/*.png`, kèm `summary.md` ghi số liệu |
 | `export_trt.py` | Build engine TensorRT cho pose rồi đo tốc độ (tắt server trước) |
 | `selftest.py` | 20 tình huống tổng hợp, không cần GPU |
 
