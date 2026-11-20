@@ -36,3 +36,10 @@ coverage/
 *.bak
 # ESP32 Wi-Fi password and sensor tokens
 firmware/**/secrets.h
+docs/bao-cao/*.docx
+docs/bao-cao/*.pdf
+
+# LaTeX build files
+*.aux
+*.synctex.gz
+docs/bao-cao/*_overleaf.zip

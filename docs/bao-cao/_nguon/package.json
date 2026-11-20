@@ -1,0 +1,8 @@
+{
+  "name": "bao-cao-kltn",
+  "private": true,
+  "description": "Tạo file Word báo cáo khoá luận: node full.js ../BaoCao_KLTN.docx ../hinh ../../../back-end/data/report",
+  "dependencies": {
+    "docx": "9.16.0"
+  }
+}

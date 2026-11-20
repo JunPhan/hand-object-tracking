@@ -1,0 +1,348 @@
+\documentclass{IEEEtran}
+\usepackage[utf8]{vietnam}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp,nicefrac}
+\usepackage{array}
+\graphicspath{{hinh/}}
+\markboth{STUDENT SCIENTIFIC RESEARCH COMMUNICATION, Volume II, 2026}
+{[Tác giả] \MakeLowercase{\textit{et al.}}: Theo dõi hành trình đồ vật dùng chung trong phòng thí nghiệm bằng camera}
+\begin{document}
+\title{Theo dõi hành trình đồ vật dùng chung trong phòng thí nghiệm bằng camera dựa trên nhận biết tương tác tay -- vật}
+\author{Phan Nhật Đăng, Đinh Ngọc Dĩ Hào, và ThS. Nguyễn Ngọc Lễ
+\thanks{Bài báo được gửi ngày [22/11/2026]. Nghiên cứu được thực hiện trong khuôn khổ khoá luận tốt nghiệp tại Khoa Công nghệ Thông tin, Trường Đại học Công nghiệp Thành phố Hồ Chí Minh.}
+\thanks{Phan Nhật Đăng và Đinh Ngọc Dĩ Hào là sinh viên Khoa Công nghệ Thông tin, Trường Đại học Công nghiệp Thành phố Hồ Chí Minh, TP. Hồ Chí Minh, Việt Nam (e-mail: phdang1103@gmail.com - kaneikyken@gmail.com).}
+\thanks{ThS. Nguyễn Ngọc Lễ công tác tại Khoa Công nghệ Thông tin, Trường Đại học Công nghiệp Thành phố Hồ Chí Minh, TP. Hồ Chí Minh, Việt Nam (e-mail: nguyenngocle@iuh.edu.vn).}}
+
+\maketitle
+
+\begin{abstract}
+Shared equipment in university laboratories is often misplaced, borrowed without being returned, or lost, while the installed security cameras only record and finding a single pick-up means scrubbing through hours of video. We present a camera system that follows the journey of every item picked up in a laboratory: it reports who picked up which item, where it was carried and where it was put down, together with a short video clip as evidence, without tagging the items or drawing zones beforehand. The method observes the item in the hand rather than the body pose alone. A hand--object interaction model decides when a hand starts and stops holding an object through a time window with hysteresis; a fast visual tracker keeps the item box between the slow observations; and a dual-background rule detects an item put down while the hand is hidden. On a hand-annotated laboratory video the system finds all six pick-ups and all six put-downs with no false events and runs about eight times faster than an earlier configuration with a video action model and a segmentation model; the live view reaches 23.7 of 25 frames per second for two cameras on a laptop graphics card. Over seven hours of live operation in the laboratory it recorded 1,426 journeys, and the item itself was seen for 82.4\% of the tracked positions; reviewing the wrong clips shows that a hand resting on the chin and people sitting at the edge of the picture cause most of the errors.
+
+Đồ dùng chung trong phòng thí nghiệm thường bị để sai chỗ, được mượn mà không trả hoặc thất lạc, trong khi camera giám sát sẵn có chỉ ghi hình và việc tìm lại một lần lấy đồ đòi hỏi tua lại hàng giờ video. Bài báo trình bày một hệ thống camera theo dõi hành trình của mỗi món đồ được cầm lên trong phòng thí nghiệm: hệ thống cho biết ai đã cầm món nào, mang đi đâu và đặt xuống ở đâu, kèm một đoạn video ngắn làm bằng chứng, mà không cần gắn thẻ lên đồ vật hay khoanh vùng trước. Phương pháp quan sát chính món đồ trong tay thay vì chỉ dựa vào tư thế người. Một mô hình nhận biết tương tác tay -- vật quyết định thời điểm bàn tay bắt đầu và thôi cầm vật thông qua một cửa sổ thời gian có vùng trễ; một bộ theo vết nhanh giữ khung của món đồ giữa các lần quan sát chậm; và một luật nền kép phát hiện món đồ được đặt xuống khi bàn tay bị che. Trên video phòng thí nghiệm có đáp án ghi tay, hệ thống phát hiện đủ sáu lần lấy và sáu lần đặt, không có sự kiện thừa, và chạy nhanh hơn khoảng tám lần so với cấu hình trước đó dùng mô hình hành động video và mô hình phân đoạn; hình hiển thị đạt 23,7 trên 25 khung hình mỗi giây với hai camera trên một máy tính xách tay. Qua bảy giờ vận hành thực tế trong phòng thí nghiệm, hệ thống ghi nhận 1426 hành trình, trong đó chính món đồ được quan sát thấy ở 82,4\% số điểm vị trí; phân tích các đoạn video bị đánh giá sai cho thấy phần lớn lỗi đến từ bàn tay chống cằm và người ngồi sát mép khung hình.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Hand--object interaction, item tracking, laboratory asset management, video surveillance
+\end{IEEEkeywords}
+
+%======================================================================
+\section{Giới thiệu}
+\label{sec:introduction}
+\IEEEPARstart{P}{hòng} thí nghiệm (lab) ở các trường đại học là nơi nhiều sinh viên, học viên và giảng viên cùng sử dụng một kho đồ dùng chung: bo mạch, linh kiện điện tử, cảm biến, thiết bị đo, cáp kết nối và dụng cụ. Khác với kho hàng hay cửa hàng, đồ trong lab không có vị trí cố định: chúng được đặt trên bàn, trong tủ, trên kệ, được cầm lên, mang sang chỗ khác và đặt lại nhiều lần trong ngày. Vì vậy tình trạng đồ bị để sai chỗ, được mượn mà không trả hoặc thất lạc thường xuyên xảy ra, và người phụ trách lab phải trả lời cùng một câu hỏi: \emph{ai đã lấy món đồ, mang đi đâu và hiện nó nằm ở đâu?}
+
+Các cách quản lý hiện có đều có hạn chế. Sổ mượn -- trả phụ thuộc vào sự tự giác và không ghi nhận những lần chỉ dời đồ sang chỗ khác. Thẻ RFID~\cite{want} hoặc mã QR cho biết chính xác món nào đi qua đầu đọc, nhưng đòi hỏi gắn thẻ cho từng món và lắp đầu đọc ở những vị trí cố định; đồ nhỏ hoặc đồ mới mua thường không được gắn thẻ, và một món chỉ bị dời sang bàn bên cạnh thì không đi qua đầu đọc nào. Nhiều phòng lab đã có camera giám sát, nhưng phần mềm đi kèm chỉ phát hiện người hoặc chuyển động, không biết món đồ nào được cầm lên; để tìm lại một lần lấy đồ, người phụ trách phải tua lại hàng giờ video.
+
+Trong vài năm gần đây, thị giác máy tính đã có những tiến bộ cho phép trả lời trực tiếp câu hỏi trên từ hình ảnh camera. Mô hình Hands23~\cite{hands23} cho biết bàn tay nào đang cầm vật và vật nằm ở đâu trong khung hình; YOLOE~\cite{yoloe} phát hiện vật thể với từ vựng mở mà không cần danh sách loại vật cho trước. Các mô hình này đủ nhẹ để chạy thời gian thực trên một máy tính có GPU phổ thông.
+
+Hướng tiếp cận của nghiên cứu được hình thành từ một kết quả thực nghiệm. Ban đầu, chúng tôi dựng lại Shopformer~\cite{shopformer}, một mô hình phát hiện hành vi lấy trộm trong cửa hàng chỉ dựa trên khung xương người. Trên tập PoseLift, điểm bất thường của mô hình gần như không phân biệt được đoạn có hành vi lấy đồ với đoạn bình thường (AUC khoảng 0,49, tính theo cửa sổ 12 khung hình). Nguyên nhân là khung xương không chứa thông tin về món đồ: mô hình không biết món nào được cầm lên và được mang đi đâu. Bài học rút ra là hệ thống phải \emph{quan sát chính món đồ trong tay người} thay vì suy đoán từ dáng người.
+
+Từ đó, chúng tôi xây dựng một hệ thống theo dõi \emph{hành trình} của món đồ: chỗ lấy, đường đi trong tay, chỗ đặt xuống hoặc thời điểm món đồ bị mang ra khỏi tầm quan sát, cùng người cầm. Đóng góp của bài báo gồm:
+\begin{enumerate}
+\item Một phương pháp theo dõi hành trình đồ vật không cần gắn thẻ và không cần khoanh vùng trước, kết hợp mô hình tương tác tay -- vật chính xác nhưng chậm (Hands23) với bộ theo vết nhanh (VitTrack) và phương pháp nền kép không cần học máy, cùng các luật làm mượt theo thời gian có vùng trễ và luật chống báo nhầm.
+\item Một hệ thống hoàn chỉnh chạy thời gian thực với hai camera trên một máy tính xách tay, lưu mỗi hành trình thành một đoạn video có vẽ đường đi, cùng quy trình đánh giá lặp lại được.
+\item Một phân tích trên 1426 hành trình thu được khi vận hành thật trong phòng lab, gồm phân loại nguyên nhân của các đoạn video bị người xem đánh giá sai, chỉ ra các tình huống mà cách tiếp cận dựa trên tương tác tay -- vật còn nhầm lẫn.
+\end{enumerate}
+
+Phần còn lại của bài báo được tổ chức như sau. Mục~\ref{sec:related} điểm qua các nghiên cứu liên quan. Mục~\ref{sec:method} trình bày phương pháp. Mục~\ref{sec:exp} mô tả thực nghiệm và kết quả. Mục~\ref{sec:discussion} thảo luận về hạn chế và độ bất định của kết quả. Mục~\ref{sec:conclusion} kết luận.
+
+%======================================================================
+\section{Các nghiên cứu liên quan}
+\label{sec:related}
+
+\subsection{Phát hiện hành vi dựa trên tư thế người}
+Ước lượng tư thế người kết hợp theo dõi đa đối tượng là nền tảng của nhiều hệ thống phân tích video. YOLOv8-pose~\cite{yolov8} dự đoán 17 khớp xương theo chuẩn COCO~\cite{coco} trong một lần chạy. SORT~\cite{sort} theo dõi nhiều người bằng bộ lọc Kalman và phép ghép theo độ chồng lấn khung; ByteTrack~\cite{bytetrack} cải tiến bằng cách ghép thêm cả các khung có điểm tin cậy thấp, giúp giữ track khi người bị che một phần. Trên nền tảng đó, Shopformer~\cite{shopformer} mã hoá chuỗi tư thế bằng transformer để phát hiện hành vi lấy trộm. Như đã nêu ở Mục~\ref{sec:introduction}, cách tiếp cận chỉ dựa trên tư thế không quan sát được món đồ nên không trả lời được câu hỏi món nào đã bị lấy.
+
+\subsection{Nhận biết tương tác tay -- vật}
+Bàn tay và vật được cầm là đối tượng chính của các tập dữ liệu video góc nhìn thứ nhất như EPIC-KITCHENS~\cite{epic}, nơi camera đeo trên đầu người thao tác. Trong giám sát, camera đặt cố định và nhìn từ xa, bàn tay chỉ chiếm vài chục điểm ảnh và thường bị thân người che. Shan và cộng sự~\cite{hands100doh} xây dựng tập 100DOH và mô hình phát hiện bàn tay, trạng thái tiếp xúc và vật được tiếp xúc dựa trên Faster R-CNN~\cite{fasterrcnn}. Hands23~\cite{hands23} mở rộng hướng này trên tập dữ liệu lớn hơn, cho mỗi bàn tay: tay trái hay phải, trạng thái tiếp xúc (không tiếp xúc, tự chạm, chạm vật cầm được, chạm vật cố định), loại nắm và khung của vật đang được cầm. Mô hình được hiện thực trên Detectron2~\cite{detectron2}. Đây là thành phần cốt lõi giúp hệ thống của chúng tôi biết chính món đồ trong tay, nhưng chi phí tính toán lớn (khoảng 150~ms mỗi khung hình trên GPU thử nghiệm) khiến nó không thể chạy ở mọi khung hình.
+
+\subsection{Phát hiện và theo vết vật thể}
+Các mô hình phát hiện vật thể từ vựng mở như OWL-ViT~\cite{owlvit} và Grounding DINO~\cite{gdino} tìm được vật theo mô tả bằng văn bản thay vì một danh sách lớp cố định, nhưng chi phí tính toán lớn. YOLOE~\cite{yoloe} đưa khả năng này về tốc độ thời gian thực và có chế độ không cần gợi ý để tìm mọi vật trong ảnh, phù hợp với phòng lab nơi không có danh sách loại đồ cho trước. VitTrack~\cite{vittrack} là bộ theo vết đơn đối tượng dựa trên Vision Transformer, chạy khoảng 5~ms mỗi khung hình trên CPU. Về trừ nền, mô hình hỗn hợp Gauss thích nghi~\cite{stauffer,zivkovic} học ảnh nền của từng điểm ảnh để tách vật chuyển động; Porikli và cộng sự~\cite{porikli} đề xuất phát hiện vật bị bỏ lại bằng hai mô hình nền cập nhật với tốc độ khác nhau: điểm ảnh là tiền cảnh với nền dài hạn nhưng đã hoà vào nền ngắn hạn là vật vừa xuất hiện và nằm yên. Chúng tôi dùng ý tưởng này để phát hiện món đồ vừa được đặt xuống khi bàn tay bị che.
+
+\subsection{Mô hình hành động và phân đoạn video}
+Trong giai đoạn đầu, chúng tôi thử VideoMAE~\cite{videomae} để nhận biết hành động lấy, đặt và SAM~2.1~\cite{sam2} để phân đoạn món đồ theo thời gian. Hai mô hình này cho kết quả tốt trên một số đoạn nhưng chậm, và VideoMAE sinh nhiều lần lấy giả khi người gõ bàn phím. Kết quả so sánh được trình bày ở Mục~\ref{sec:accuracy}.
+
+%======================================================================
+\section{Phương pháp đề xuất}
+\label{sec:method}
+
+\subsection{Kiến trúc tổng thể}
+Hệ thống theo kiến trúc tập trung ở máy chủ (\figurename~\ref{fig:arch}). Một máy tính có GPU đặt trong phòng lab đọc trực tiếp luồng RTSP của các camera, chạy toàn bộ mô hình, lưu đoạn video (clip) và dữ liệu, gửi thông báo qua Telegram và phục vụ giao diện web qua WebSocket. Trình duyệt chỉ hiển thị kết quả. Nhờ đó camera được phân tích liên tục kể cả khi không ai mở giao diện, và hình ảnh không phải gửi ra ngoài phòng lab. Một thiết bị ESP32 với cảm biến DHT11 bổ sung số đo nhiệt độ, độ ẩm của phòng; phần này không phải trọng tâm của bài báo.
+
+\begin{figure}[t]
+\centerline{\includegraphics[width=\columnwidth]{ssrc_kien_truc.png}}
+\caption{Kiến trúc tổng thể của hệ thống. Mỗi camera có một bộ đọc với hai vòng lặp độc lập; mô hình tư thế chạy theo lô cho mọi camera.}
+\label{fig:arch}
+\end{figure}
+
+Mỗi camera có \emph{hai vòng lặp độc lập}. Vòng hiển thị nhận mọi khung hình camera gửi (tối đa 25 khung hình/giây), nén JPEG và vẽ đè kết quả phân tích mới nhất. Vòng phân tích lấy khung hình mới nhất, tối đa 15 khung hình/giây, đưa qua các mô hình. Hình hiển thị không bao giờ chờ mô hình: khi GPU bận, khung người và đường đi chỉ trễ hơn hình 1--2 khung. Tốc độ của mỗi vòng được giới hạn bằng thuật toán thùng token để các khung hình cách đều nhau. Một vòng đệm khoảng 10~s ảnh gần nhất cho phép clip bắt đầu từ trước thời điểm lấy đồ.
+
+Ở mỗi lượt phân tích: (i) khung hình mới nhất của mọi camera được gom thành một lô và đưa qua YOLOv8n-pose một lần, mỗi camera cập nhật ByteTrack riêng; (ii) khoảng bốn lần mỗi giây và chỉ khi có người, Hands23 chạy trên một luồng riêng, mỗi bàn tay được gán cho người có cổ tay gần nhất (không xa hơn 0,8 lần chiều dài thân); (iii) VitTrack cập nhật khung của món đồ đang cầm ở mọi khung hình, YOLOE chỉ được gọi khi cả Hands23 và VitTrack đều mất vật; (iv) bộ ItemTracker áp các luật ở Mục~\ref{sec:pick}--\ref{sec:gone} để sinh sự kiện lấy, đặt và ra khỏi hình. \figurename~\ref{fig:timeline} minh hoạ các mô hình chạy với tần suất khác nhau trên cùng một camera và nguồn của điểm vị trí ở từng lượt phân tích: khung của Hands23 có mỗi khi một lượt chạy xong, VitTrack lấp khoảng giữa và được khởi động lại trên khung đó, còn khi cả hai mất vật thì hệ thống gọi YOLOE rồi lùi về ngoại suy theo bàn tay. Các trạng thái của một món đồ được tóm tắt ở \figurename~\ref{fig:state}.
+
+\begin{figure}[t]
+\centerline{\includegraphics[width=\columnwidth]{ssrc_dong_thoi_gian.png}}
+\caption{Lịch chạy của các mô hình trong 2~s trên một camera (minh hoạ). YOLOv8n-pose chạy ở mọi lượt phân tích (15 lần/giây); Hands23 mất khoảng 150~ms mỗi lượt nên chạy khoảng 4 lần/giây trên luồng riêng; mũi tên là lúc khung vật của Hands23 khởi động lại VitTrack (vạch xanh). Hàng dưới cùng: nguồn của điểm vị trí ở mỗi lượt, cùng màu với \figurename~\ref{fig:ops}c.}
+\label{fig:timeline}
+\end{figure}
+
+\begin{figure*}[t]
+\centerline{\includegraphics[width=0.78\textwidth]{ssrc_trang_thai_mon.png}}
+\caption{Các trạng thái của một món đồ trong hệ thống.}
+\label{fig:state}
+\end{figure*}
+
+\subsection{Phát hiện lần lấy}
+\label{sec:pick}
+Kết quả của Hands23 trên từng khung hình có thể nhấp nháy, nên hệ thống không kết luận từ một lần quan sát. Với mỗi bàn tay $h$, gọi $W_t$ là tập các lần Hands23 quan sát bàn tay đó trong 2~s gần nhất. Tỉ lệ cầm vật được tính bởi
+\begin{equation}
+\label{eq:hold}
+r_h(t)=\frac{1}{|W_t|}\sum_{\tau\in W_t}\mathbf{1}\left[\,h \text{ cầm vật tại } \tau\,\right].
+\end{equation}
+Bàn tay được coi là bắt đầu cầm khi $r_h(t)\ge 0{,}5$ và thôi cầm khi $r_h(t)\le 0{,}2$. Hai ngưỡng khác nhau tạo ra vùng trễ, tránh việc trạng thái bật tắt liên tục quanh một ngưỡng. Một lần thôi cầm còn phải chờ thêm 1,5~s: nếu bàn tay cầm lại gần chỗ cũ trong khoảng này thì vẫn là cùng một lần cầm, vì thân người có thể che tay trong chốc lát. \figurename~\ref{fig:hold} minh hoạ quy tắc này: một lần Hands23 thấy nhầm ở giây thứ 1 chỉ đưa $r_h$ lên 0,2 nên không tạo ra lần lấy, còn các lần bỏ sót trong lúc đang cầm không làm hành trình bị cắt đôi.
+
+\begin{figure}[t]
+\centerline{\includegraphics[width=\columnwidth]{ssrc_tre_cam.png}}
+\caption{Quy tắc cầm vật theo \eqref{eq:hold} trên một chuỗi quan sát minh hoạ. Hàng trên: kết quả Hands23 mỗi 0,25~s (chấm đặc: thấy bàn tay cầm vật). Hàng dưới: tỉ lệ $r_h(t)$ trong 2~s gần nhất, ngưỡng vào 0,5 và ngưỡng ra 0,2; vùng đậm là khoảng đang cầm, vùng nhạt là 1,5~s chờ trước khi xác nhận thôi cầm.}
+\label{fig:hold}
+\end{figure}
+
+\emph{Chỗ lấy} là nơi vật được thấy lần đầu, tức chỗ món đồ nằm trước khi bị lấy đi. Một lần lấy chỉ được xác nhận khi hệ thống đã thấy chính món đồ (Hands23 thấy vật trong tay hoặc có khung vật); lần lấy chưa xác nhận được giữ chờ và bị huỷ nếu không xác nhận được. Nhờ vậy, các cử động như gõ bàn phím không sinh ra ``món đồ ma''.
+
+\subsection{Theo đường đi của món đồ}
+Trong lúc món đồ được cầm, mỗi lượt phân tích sinh một điểm trên đường đi, lấy từ nguồn tốt nhất đang có theo thứ tự ưu tiên:
+\begin{enumerate}
+\item Tâm khung vật mà Hands23 thấy trong tay (khoảng bốn lần mỗi giây, chính xác nhất).
+\item Khung của VitTrack giữa hai lần Hands23 quan sát. VitTrack được khởi động lại trên khung của Hands23 ở mỗi lần quan sát nên không trôi sang bàn hay kệ phía sau; khung có điểm tin cậy dưới 0,3 hoặc cách bàn tay quá 1,5 lần chiều dài thân bị loại.
+\item Khung của YOLOE khi cả hai nguồn trên đều mất vật.
+\item Đầu bàn tay khi vật bị che hoàn toàn, ngoại suy từ cổ tay $\mathbf{w}$ và khuỷu tay $\mathbf{e}$:
+\begin{equation}
+\label{eq:hand}
+\mathbf{p}=\mathbf{w}+0{,}35\,(\mathbf{w}-\mathbf{e}).
+\end{equation}
+\end{enumerate}
+Mỗi điểm là trung vị của năm vị trí gần nhất để khử rung; điểm nhảy xa hơn tốc độ hợp lý của bàn tay bị loại. Nguồn của mỗi điểm được ghi vào tệp CSV vị trí để có thể lọc riêng các điểm chắc chắn khi phân tích.
+
+\subsection{Phát hiện lần đặt}
+Nguồn chính là Hands23 \emph{thấy bàn tay trống}: chỗ đặt là trung vị ba vị trí cuối của vật, và đường đi được cắt về lúc thả. Điểm quan trọng là hệ thống chỉ kết luận ``đã đặt'' khi \emph{thấy} bàn tay trống; nếu không thấy bàn tay nào của người đó (bị thân che), hệ thống tiếp tục theo vật. Khi đó lần đặt được bắt bằng hai luật dự phòng:
+\begin{itemize}
+\item \emph{Khung vật nằm yên (nền kép~\cite{porikli}):} khung vật đứng yên ít nhất 1~s, bàn tay đã rời khung ít nhất 0,6 lần chiều dài thân trong ít nhất 0,4~s, và ít nhất 25\% điểm ảnh trong khung là tiền cảnh tĩnh. Nếu khung đứng yên từ 8~s trở lên thì kết luận đã đặt dù tay vẫn ở cạnh (người ngồi làm việc bên bàn).
+\item \emph{Bàn tay đứng yên rồi rời đi:} bàn tay dừng tại một chỗ ít nhất 0,3~s rồi rời đi, và vùng đó so với ảnh nền đã đổi từ 8\% điểm ảnh trở lên, sau 1~s vẫn còn đổi.
+\end{itemize}
+Luật nền kép dùng hai ảnh nền cập nhật với tốc độ khác nhau: nền ngắn hạn hoà vật mới vào sau khoảng 0,5~s, nền dài hạn sau khoảng 13~s (ở 15 khung hình/giây). Điểm ảnh khác nền dài hạn nhưng đã giống nền ngắn hạn là \emph{tiền cảnh tĩnh}: một vật vừa xuất hiện và đang nằm yên (\figurename~\ref{fig:dual}). Nhờ vậy hệ thống phát hiện được món đồ vừa được đặt xuống mà không cần thấy bàn tay lúc thả, và không cần mô hình học máy.
+
+\begin{figure}[t]
+\centerline{\includegraphics[width=\columnwidth]{ssrc_nen_kep.png}}
+\caption{Nguyên lý nền kép~\cite{porikli} trên một điểm ảnh của món đồ vừa được đặt xuống (minh hoạ): vùng khác nền dài hạn ($F_L$) nhưng đã giống nền ngắn hạn ($F_S$) được kết luận là tiền cảnh tĩnh, tức vật mới nằm yên.}
+\label{fig:dual}
+\end{figure}
+
+\subsection{Món đồ bị mang ra khỏi khung hình}
+\label{sec:gone}
+Khi người đang cầm đồ biến mất khỏi khung hình, hành trình không kết thúc ngay. Mô hình tư thế có thể mất dấu một người vẫn còn trong phòng, ví dụ người ngồi sau lưng ghế cao. Vì vậy, chừng nào chỗ người đó xuất hiện lần cuối vẫn còn chuyển động (ít nhất 1\% điểm ảnh khác nền), hệ thống coi là họ vẫn ở đó; chỉ khi chỗ đó yên 20~s (tối đa 180~s) mới coi là người đã đi. Trong lúc chờ, nếu một bàn tay xuất hiện lại cạnh món đồ ở chỗ người cầm vừa khuất (chẳng hạn track id của người đó vừa đổi), hành trình được nối tiếp và chỗ lấy vẫn là chỗ lấy thật. Khi kết luận người đã đi, hành trình kết thúc với trạng thái ``ra khỏi hình'' và đường đi được cắt về chỗ hệ thống thấy chính món đồ lần cuối. Thông báo ``món đồ bị mang ra ngoài'' còn chờ thêm 60~s và bị huỷ nếu món đồ quay lại trong tay ai đó trong khoảng này. Nếu người bị mất dấu trong lúc khung vật đang nằm yên, hệ thống kết luận món đồ đã được đặt xuống chứ không bị mang đi.
+
+\subsection{Tham số}
+\tablename~\ref{tab:params} tổng hợp các tham số của phương pháp. Các độ dài trong ảnh được chuẩn hoá theo chiều dài thân người ước lượng từ khung xương, để cùng một ngưỡng dùng được cho người đứng gần hay xa camera. Các giá trị được chọn từ quan sát khi chạy trên camera thật và giữ nguyên trong mọi thực nghiệm ở Mục~\ref{sec:exp}.
+
+\begin{table}[t]
+\caption{Các tham số của phương pháp}
+\label{tab:params}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{|p{92pt}|p{146pt}|}
+\hline
+Thành phần & Giá trị \\
+\hline
+Tốc độ hiển thị / phân tích & $\le 25$ / $\le 15$ khung hình/giây \\
+Hands23 & $\approx$ 4 lần/giây mỗi camera; fp16, cạnh ngắn 480 \\
+Gán bàn tay cho người & cổ tay gần nhất, $\le 0{,}8$ thân \\
+Cầm vật \eqref{eq:hold} & cửa sổ 2~s; vào 0,5; ra 0,2; chờ 1,5~s \\
+Khung VitTrack hợp lệ & tin cậy $\ge 0{,}3$; cách bàn tay $\le 1{,}5$ thân \\
+Đầu bàn tay \eqref{eq:hand} & 0,35 cẳng tay; khử rung trung vị 5 điểm \\
+Nền kép & nền ngắn hạn $\approx$ 0,5~s; dài hạn $\approx$ 13~s \\
+Khung nằm yên & $\ge 1$~s; tay rời $\ge 0{,}6$ thân trong $\ge 0{,}4$~s; $\ge 25\%$ tiền cảnh tĩnh; $\ge 8$~s nếu tay ở cạnh \\
+Tay đứng yên rồi rời đi & dừng $\ge 0{,}3$~s; vùng đổi $\ge 8\%$, còn đổi sau 1~s \\
+Người cầm khuất & còn $\ge 1\%$ điểm ảnh chuyển động; kết thúc khi yên 20~s (tối đa 180~s) \\
+Thông báo mang ra ngoài & chờ 60~s, huỷ nếu món đồ quay lại tay \\
+\hline
+\end{tabular}
+\end{table}
+%======================================================================
+\section{Thực nghiệm và kết quả}
+\label{sec:exp}
+
+\subsection{Thiết lập thực nghiệm}
+\emph{Phần cứng và phần mềm.} Máy chủ là một máy tính xách tay có GPU NVIDIA GeForce RTX 4050 Laptop (6~GB VRAM), Windows~11; hai camera IP truyền RTSP. Phần mềm dùng Python~3.12, PyTorch~2.6 (CUDA~12.4), Ultralytics~8.4 cho YOLOv8n-pose, YOLOE và ByteTrack, Detectron2 cho Hands23 (fp16, cạnh ngắn 480 điểm ảnh), OpenCV cho giải mã RTSP và VitTrack. Không mô hình nào được huấn luyện lại; mọi mô hình dùng trọng số công bố sẵn.
+
+\emph{Dữ liệu và độ đo.} Chúng tôi đánh giá theo ba lớp. (i) \emph{Kiểm thử tổng hợp:} 10 tình huống dựng sẵn cho phần theo dõi món đồ trong một camera (\tablename~\ref{tab:tests}); mỗi tình huống là một chuỗi khung hình tổng hợp với vị trí người, bàn tay và kết quả mô hình giả lập, chạy qua đúng mã của máy chủ mà không cần GPU. Bộ kiểm thử được chạy lại sau mỗi thay đổi luật; phiên bản cuối đạt 10/10. (ii) \emph{Video có đáp án:} một video dài khoảng 3 phút quay trong phòng lab, một người thao tác với đồ trên bàn và trên tủ; người đánh giá ghi tay 6 lần lấy và 6 lần đặt. Hệ thống chạy ngoại tuyến trên video này, cho cùng kết quả ở mọi lần chạy; một sự kiện được tính là đúng nếu cùng loại và lệch thời gian không quá 3~s so với một mốc trong đáp án (6~s ở phép thử bỏ luật). (iii) \emph{Dữ liệu vận hành:} khi hệ thống chạy thật, người xem đánh giá Đúng/Sai trên từng clip và vị trí món đồ ở mỗi khung hình được ghi ra tệp CSV. Tỉ lệ clip đúng $\hat{p}=k/n$ được báo cáo kèm khoảng tin cậy Wilson~\cite{wilson} 95\% ($z=1{,}96$):
+\begin{equation}
+\label{eq:wilson}
+\frac{\hat{p}+\dfrac{z^2}{2n}\pm z\sqrt{\dfrac{\hat{p}(1-\hat{p})}{n}+\dfrac{z^2}{4n^2}}}{1+\dfrac{z^2}{n}}.
+\end{equation}
+
+\begin{table}[t]
+\caption{Các tình huống kiểm thử tổng hợp (đều đạt)}
+\label{tab:tests}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{|p{14pt}|p{116pt}|p{102pt}|}
+\hline
+Mã & Tình huống & Kết quả mong đợi \\
+\hline
+T1 & Lấy, mang đi rồi đặt; không thấy lúc thả tay & Đặt xuống, đúng chỗ vật nằm \\
+T2 & Như T1, có khung vật & Đặt xuống theo khung vật \\
+T3 & Khung VitTrack trượt sang bàn tay lúc đặt & Vẫn đặt xuống, đúng chỗ \\
+T4 & Track id của người đổi khi đang cầm & Món tiếp tục được theo \\
+T5 & Lấy rồi đi ra khỏi khung hình & Ra khỏi hình \\
+T6 & Người cầm bị mất dấu 40~s nhưng chỗ đó còn chuyển động & Vẫn đang cầm \\
+T7 & Đặt xuống, tay ở cạnh, vật nằm yên 8~s & Đặt xuống \\
+T8 & Đặt xuống, người bị mất dấu khi vật đang nằm yên & Đặt xuống, không phải ra khỏi hình \\
+T9 & Hands23 thấy cầm 1--4~s, có nhấp nháy, tay di chuyển & Một món; đúng chỗ lấy, chỗ đặt \\
+T10 & Thấy vật trong tay rồi bị che, người đi tiếp ra ngoài & Ra khỏi hình; đường đi dừng ở chỗ thấy vật lần cuối \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Minh hoạ một hành trình thực}
+\figurename~\ref{fig:demo} là bốn khung hình trích từ một clip do hệ thống tự lưu khi chạy thật ngày 19/11/2026, giữ nguyên phần vẽ đè của hệ thống; khuôn mặt đã được làm mờ. Người \#488 đi vào từ bên trái và lấy một món đồ trên kệ lúc 16:55:13 (a). Hệ thống đánh dấu chỗ lấy bằng vòng tròn đỏ, vẽ khung vàng quanh món đồ trong tay và đường đi màu hổ phách từ chỗ lấy (b). Món đồ được mang dọc dãy bàn về phía mép phải khung hình (c). Khi người cầm đã ra khỏi hình và không xuất hiện lại tại chỗ, hành trình của món 1517 kết thúc lúc 16:55:25 với trạng thái ``ra khỏi hình'', đường đi chuyển sang màu trắng (d); thông báo ``mang ra ngoài'' được gửi sau 60~s nếu món đồ không quay lại (Mục~\ref{sec:gone}). Các chấm xanh có số là những món đã được đặt xuống trước đó. Toàn bộ clip dài 54~s được lưu cùng mô tả ``Món 1517 (người \#488): lấy lúc 0:40, mang ra khỏi hình lúc 0:52'', cho phép người phụ trách xem lại sự việc trong vài giây.
+
+\begin{figure*}[t]
+\centerline{\includegraphics[width=0.92\textwidth]{demo_hanh_trinh.png}}
+\caption{Một hành trình thực của món 1517 (người \#488) trên camera thử nghiệm: (a) người đi vào; (b) món đồ được lấy trên kệ, vòng đỏ là chỗ lấy, khung vàng là món đồ trong tay, đường màu hổ phách là đường đi; (c) món đồ được mang dọc dãy bàn; (d) người cầm ra khỏi hình, hành trình kết thúc. Khuôn mặt đã được làm mờ.}
+\label{fig:demo}
+\end{figure*}
+
+\subsection{Độ chính xác trên video có đáp án}
+\label{sec:accuracy}
+\tablename~\ref{tab:configs} so sánh các cấu hình mô hình qua các giai đoạn phát triển. Cấu hình đề xuất phát hiện đủ 6/6 lần lấy và 6/6 lần đặt, không có sự kiện thừa, và chạy ngoại tuyến nhanh hơn khoảng tám lần so với cấu hình có VideoMAE và SAM~2.1. Ngoài các mốc trong đáp án, hệ thống còn báo thêm ba sự kiện; khi xem lại video, cả ba đều là thao tác thật mà bản ghi tay đã bỏ sót (một khoảng thực ra có hai cặp lấy -- đặt, và một lần cầm cái bát lên ngay trước khi video kết thúc). Điều này cho thấy đáp án ghi tay cũng có sai sót và cần được kiểm tra chéo.
+
+\begin{table}[t]
+\caption{So sánh các cấu hình mô hình trên video có đáp án}
+\label{tab:configs}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{|p{96pt}|c|c|p{40pt}|p{44pt}|}
+\hline
+Cấu hình & Lấy & Đặt & Sự kiện thừa & Thời gian chạy \\
+\hline
+Chỉ VideoMAE & 5/6 & 5/6 & 0 & -- \\
+VideoMAE + Hands23 + SAM~2.1 & 6/6 & 6/6 & 1 & $\approx$ 23 phút \\
+Đề xuất (Hands23, VitTrack, YOLOE, nền kép) & 6/6 & 6/6 & 0 & $\approx$ 3 phút \\
+\hline
+\multicolumn{5}{p{240pt}}{Thời gian chạy ngoại tuyến cho video dài khoảng 3 phút, đo khi GPU được dùng chung với một tiến trình khác nên chỉ có ý nghĩa so sánh tương đối.}
+\end{tabular}
+\end{table}
+
+Để đánh giá đóng góp của các luật dự phòng, chúng tôi lần lượt tắt từng luật (VitTrack bám theo Hands23; bàn tay đứng yên rồi rời đi; khung nằm yên; loại khung bám nhầm đồ có sẵn; nối lại track id) và chạy lại trên cùng video. Mọi cấu hình đều cho 6/6 lấy, 6/6 đặt và không có sự kiện thừa. Kết quả này \emph{không} cho thấy các luật là thừa: video chỉ có một người, bàn tay không bị che khi đặt đồ, VitTrack không trượt và track id không đổi, nên không có tình huống nào để các luật dự phòng phải hoạt động; Hands23 quyết định mọi lần lấy và đặt. Các luật này được thêm vào từ những lỗi quan sát được khi chạy trên camera thật và được kiểm tra bằng các tình huống tổng hợp tương ứng.
+
+\subsection{Hiệu năng}
+\tablename~\ref{tab:perf} tóm tắt hiệu năng đo trên RTX 4050 Laptop. Việc tách vòng hiển thị khỏi vòng phân tích đạt mục tiêu: hình hiển thị đạt 23,7/25 khung hình/giây, và vẫn đạt 13 khung hình/giây khi phân tích bị làm chậm còn 3,5 khung hình/giây. Hands23 là thành phần dùng GPU nhiều nhất và là lý do hệ thống giới hạn tối đa hai camera trên phần cứng này.
+
+\begin{table}[t]
+\caption{Hiệu năng đo trên RTX 4050 Laptop}
+\label{tab:perf}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{|p{118pt}|p{120pt}|}
+\hline
+Hạng mục & Kết quả \\
+\hline
+YOLOv8n-pose, lô 4 khung hình & 19~ms cả lô (53~ms nếu chạy riêng từng khung) \\
+Hands23 (fp16, cạnh ngắn 480) & $\approx$ 150~ms/khung; $\approx$ 4 lần/giây mỗi camera \\
+VitTrack (CPU) & $\approx$ 5~ms/khung \\
+Hiển thị, camera gửi 25 khung/giây & 23,7 khung/giây \\
+Hiển thị khi phân tích còn 3,5 khung/giây & 13 khung/giây \\
+Phân tích, 2 camera cùng lúc & 5--12 khung/giây mỗi camera \\
+Mật độ điểm vị trí khi vận hành & trung vị 11,2 điểm/giây mỗi hành trình \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Phân tích dữ liệu vận hành}
+Hệ thống được chạy thật trên một camera đặt trong phòng lab từ 12:17 đến 19:36 ngày 19/11/2026 (khoảng 7,3 giờ), ghi nhận 1426 hành trình và 400 clip; sau đó camera được chuyển đi nên dữ liệu về sau không được dùng. Dữ liệu được thu trong lúc hệ thống vẫn đang được điều chỉnh, không phải một đợt thu có kiểm soát; vì vậy các con số dưới đây mô tả đặc điểm hoạt động của hệ thống, chưa phải độ chính xác cuối cùng.
+
+\emph{Hành trình.} Thời gian cầm một món đồ rất lệch (\figurename~\ref{fig:ops}a): trung vị 5,7~s, 90\% hành trình ngắn hơn 45,1~s, dài nhất 756~s. 91,5\% hành trình kết thúc bằng việc đặt đồ xuống trong khung hình, 7,9\% vì món đồ ra khỏi khung hình và 0,6\% vẫn đang được cầm khi dữ liệu kết thúc. Trong 1305 lần đặt, 77,5\% món đồ được đặt lại trong phạm vi 0,15 chiều rộng khung hình so với chỗ lấy, trung vị chỉ 0,018 (\figurename~\ref{fig:ops}b). Phần lớn đồ được cầm lên rồi đặt lại gần như đúng chỗ cũ; như phân tích lỗi ở Mục~\ref{sec:errors} cho thấy, một phần các hành trình ngắn và tại chỗ này không phải lần lấy thật. Hoạt động đông nhất vào buổi chiều, cao nhất lúc 15--16 giờ (350 lần lấy).
+
+\begin{figure}[t]
+\centerline{\includegraphics[width=\columnwidth]{ssrc_van_hanh.png}}
+\caption{Dữ liệu vận hành trong phòng lab (1426 hành trình, ngày 19/11/2026): (a) phân bố tích luỹ của thời gian cầm; (b) khoảng cách từ chỗ lấy đến chỗ đặt của 1305 lần đặt, theo tỉ lệ chiều rộng khung hình; (c) nguồn của 267\,488 điểm vị trí trên đường đi, cùng màu với \figurename~\ref{fig:timeline}.}
+\label{fig:ops}
+\end{figure}
+
+\emph{Vị trí lấy và đặt.} \figurename~\ref{fig:heatmap} vẽ mật độ chỗ lấy và chỗ đặt chồng lên ảnh nền của phòng lab. Toạ độ chỉ có nghĩa với một góc nhìn cố định, nên hình này chỉ dùng 1276 hành trình ghi lúc camera nhìn đúng góc của ảnh nền (13:10--17:14 và 17:21--19:24 ngày 19/11, xác định bằng so khớp đặc trưng ORB và phép biến đổi đồng nhất giữa từng clip với clip ở \figurename~\ref{fig:demo}); ngoài các khoảng đó camera đã bị xoay hoặc chuyển chỗ. Ảnh nền là trung vị khung hình giữa của 314 clip cùng góc nhìn, nhờ đó người và các nét vẽ bị loại khỏi ảnh. Không cần khoanh vùng trước, hệ thống tự cho thấy những vị trí đồ hay được lấy và đặt, tập trung ở mặt bàn làm việc.
+
+\begin{figure}[t]
+\centerline{\includegraphics[width=\columnwidth]{c4_heatmap_lay_dat.png}}
+\caption{Mật độ chỗ lấy (trái, 1276 lần) và chỗ đặt (phải, 1169 lần) trên ảnh nền phòng lab, cùng góc nhìn với \figurename~\ref{fig:demo}. Màu đậm hơn: nhiều lần hơn ở vị trí đó.}
+\label{fig:heatmap}
+\end{figure}
+
+\emph{Nguồn của điểm vị trí.} \figurename~\ref{fig:ops}c cho thấy cách các mô hình bổ trợ nhau trong thực tế: 40,7\% điểm vị trí đến từ việc Hands23 thấy chính món đồ trong tay, 41,7\% từ khung VitTrack giữa các lần Hands23 quan sát, và 17,6\% phải ngoại suy theo bàn tay khi vật bị che. Như vậy hệ thống thấy được chính món đồ ở 82,4\% số điểm; VitTrack đóng góp nhiều điểm như chính Hands23 dù chỉ tốn khoảng 5~ms mỗi lượt. Mỗi hành trình có trung vị 11,2 điểm vị trí mỗi giây (phân vị 10\%: 7,3; phân vị 90\%: 13,4), gần mức tối đa 15 lần phân tích mỗi giây.
+
+\emph{Đánh giá của người xem.} Trong 400 clip, 13 clip đã được người xem đánh giá: 6 Đúng và 7 Sai, tỉ lệ đúng 46,2\% với khoảng tin cậy Wilson 95\% \eqref{eq:wilson} là 23,2--70,9\%. Các clip được đánh giá do người xem tự chọn, không phải mẫu ngẫu nhiên, và một clip được coi là Sai khi có ít nhất một món trong clip bị nhận sai; vì vậy tỉ lệ này chỉ cho biết lỗi có xảy ra thường xuyên, chưa phải ước lượng độ chính xác của từng sự kiện.
+
+\subsection{Phân tích lỗi}
+\label{sec:errors}
+Để biết hệ thống sai ở đâu, chúng tôi xem lại 7 clip bị đánh giá Sai tại thời điểm lấy và thời điểm kết thúc của từng món trong clip (42 món) và xếp mỗi clip theo nguyên nhân chính (\tablename~\ref{tab:errors}).
+
+\begin{table}[t]
+\caption{Nguyên nhân chính của 7 clip bị đánh giá Sai}
+\label{tab:errors}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{|p{80pt}|c|p{132pt}|}
+\hline
+Nguyên nhân & Clip & Biểu hiện \\
+\hline
+Tay chống cằm, chạm mặt bị coi là cầm vật & 3 & Chuỗi lấy -- đặt liên tiếp ngay tại cằm của người đang ngồi (một clip có 4 ``món'' trong 35~s) \\
+Người ngồi sát mép khung, chỉ thấy một phần & 3 & Lấy giả ở bàn phím, máy tính của người đó; ``ra khỏi hình'' khi họ vẫn ngồi tại chỗ \\
+Hai người đứng chồng lên nhau & 1 & Món đồ bị gán qua lại giữa hai người, đường đi nhảy khắp khung hình \\
+\hline
+\multicolumn{3}{p{240pt}}{6/7 clip có ít nhất một kết luận ``ra khỏi hình'' trong khi người cầm vẫn còn trong phòng.}
+\end{tabular}
+\end{table}
+
+Hai nguyên nhân đầu có chung một gốc: Hands23 được huấn luyện để nhận ra bàn tay \emph{tiếp xúc} với vật, và với camera đặt xa, bàn tay áp lên mặt, đặt trên bàn phím hay cầm điện thoại trông rất giống nhau. Luật xác nhận lần lấy (phải thấy chính món đồ) không loại được các trường hợp này vì Hands23 vẫn trả về một khung ``vật'' (thường là cằm, má hay góc máy tính). Lỗi ``ra khỏi hình'' xuất hiện khi mô hình tư thế mất dấu một người chỉ thấy nửa thân ở mép khung, và luật kiểm tra chuyển động ở Mục~\ref{sec:gone} không cứu được vì người ngồi yên. Ba hướng sửa trực tiếp được gợi ý từ phân tích này: bỏ qua các lần ``cầm'' mà khung vật nằm sát các khớp mặt (mũi, mắt, tai) của chính người đó; chỉ xác nhận lần lấy khi món đồ rời khỏi chỗ cũ một khoảng tối thiểu; và không kết luận ``ra khỏi hình'' khi người cầm bị mất dấu ở sát mép khung hình mà không đi qua mép đó.
+
+%======================================================================
+\section{Thảo luận}
+\label{sec:discussion}
+
+\emph{Quan sát món đồ thay vì tư thế.} Kết quả trên video có đáp án và trên dữ liệu vận hành cho thấy việc nhìn trực tiếp vào món đồ trong tay giải quyết được điều mà mô hình chỉ dựa trên tư thế không làm được: biết chính xác món nào bị lấy, đặt ở đâu, và lưu được bằng chứng. Việc kết hợp một mô hình chậm nhưng chính xác (Hands23) với một bộ theo vết nhanh (VitTrack) cho phép thấy được chính món đồ ở 82,4\% số điểm vị trí với mật độ gần bằng tốc độ phân tích, trong khi chỉ chạy Hands23 khoảng bốn lần mỗi giây. Mặt khác, phân tích lỗi cho thấy điểm yếu của cùng lựa chọn đó: hệ thống tin vào khái niệm ``bàn tay tiếp xúc với vật'' của Hands23, mà với camera giám sát đặt xa, tiếp xúc với mặt, với bàn phím hay với một món đồ thật khó phân biệt. Các lỗi này phụ thuộc nhiều vào tư thế ngồi làm việc của người trong phòng, điều mà video có đáp án một người không thể hiện.
+
+\emph{Độ bất định của kết quả.} Các con số cần được đọc với những giới hạn sau. Thứ nhất, video có đáp án chỉ dài khoảng 3 phút với một người và 12 sự kiện; với cỡ mẫu này, kết quả 6/6 chỉ cho thấy hệ thống hoạt động đúng trong điều kiện thuận lợi, chưa đủ để ước lượng độ chính xác tổng quát. Thứ hai, đáp án ghi tay đã bỏ sót ba thao tác thật, nên bản thân đáp án cũng có sai số. Thứ ba, chỉ 13 clip được đánh giá, do người xem tự chọn; khoảng tin cậy Wilson của tỉ lệ clip đúng rộng gần 48 điểm phần trăm. Cần đánh giá một mẫu ngẫu nhiên khoảng 100--200 clip, ở mức từng món đồ thay vì cả clip, để có ước lượng độ chính xác đáng tin cậy. Thứ tư, phân tích lỗi dựa trên việc một người xem lại khung hình tại các thời điểm sự kiện, nên việc xếp nhóm nguyên nhân mang tính định tính. Thứ năm, thời gian chạy được đo khi GPU đang được dùng chung, và dữ liệu vận hành chỉ gồm khoảng 7 giờ của một camera, thu khi hệ thống còn đang được điều chỉnh. Cuối cùng, các ngưỡng trong \tablename~\ref{tab:params} được chọn theo quan sát trên camera thật, chưa được tối ưu một cách hệ thống.
+
+\emph{Hạn chế.} Khi thân người che kín bàn tay lúc lấy đồ, không mô hình nào thấy được, nên lần lấy bị bỏ sót; ngược lại, bàn tay chạm mặt, đặt trên bàn phím hay chỉ chạm vào đồ có thể bị coi là lấy (Mục~\ref{sec:errors}). Hệ thống không biết món đồ là gì: mỗi lần lấy là một món được đánh số, chưa liên kết với danh mục thiết bị của phòng. Về quyền riêng tư, mọi xử lý diễn ra trên máy trong phòng lab, không dùng nhận diện khuôn mặt và không lưu tên người, nhưng việc lắp camera vẫn cần tuân theo quy định của đơn vị và được thông báo cho người sử dụng phòng.
+
+%======================================================================
+\section{Kết luận}
+\label{sec:conclusion}
+Bài báo đã trình bày một hệ thống camera theo dõi hành trình của đồ vật dùng chung trong phòng thí nghiệm, trả lời câu hỏi ai đã lấy món nào, mang đi đâu và đặt ở đâu kèm bằng chứng video, mà không cần gắn thẻ hay khoanh vùng trước. Điểm mấu chốt của phương pháp là quan sát chính món đồ trong tay bằng mô hình tương tác tay -- vật, làm mượt theo thời gian bằng cửa sổ có vùng trễ, bổ sung bằng bộ theo vết nhanh và các luật dự phòng dựa trên nền kép. Hệ thống chạy thời gian thực với hai camera trên một máy tính xách tay, phát hiện đủ mọi lần lấy và đặt trên video có đáp án, nhanh hơn khoảng tám lần so với cấu hình ban đầu, và đã ghi nhận 1426 hành trình trong bảy giờ vận hành thật trong phòng lab. Phân tích các clip bị đánh giá sai chỉ ra hai nguồn lỗi chính là bàn tay chạm mặt hoặc bàn phím bị coi là cầm vật, và người ngồi sát mép khung hình bị mất dấu.
+
+Ý nghĩa thực tiễn của kết quả là người phụ trách phòng lab có thể tìm lại một lần lấy đồ trong vài giây thay vì tua lại hàng giờ video, tận dụng camera sẵn có. Cách tiếp cận này có thể áp dụng cho các không gian dùng chung đồ khác như xưởng thực hành hay kho dụng cụ. Các hướng phát triển tiếp theo gồm: hiện thực ba hướng sửa lỗi ở Mục~\ref{sec:errors} và đo lại trên cùng dữ liệu; mở rộng bộ dữ liệu đánh giá với nhiều người, các cảnh bàn tay bị che và một mẫu clip ngẫu nhiên được đánh giá theo từng món; tăng tốc Hands23 (TensorRT hoặc chỉ chạy khi bàn tay ở gần đồ vật) để chạy được nhiều camera hơn; và liên kết hành trình với danh mục thiết bị để tìm được ``món X đang ở đâu''.
+
+\section*{Lời cảm ơn}
+Các tác giả cảm ơn ThS. Nguyễn Ngọc Lễ đã hướng dẫn trong quá trình thực hiện đề tài, và các thành viên phòng thí nghiệm đã đồng ý tham gia thu thập dữ liệu.
+
+%======================================================================
+\begin{thebibliography}{00}
+\bibitem{want} R. Want, ``An introduction to RFID technology,'' \emph{IEEE Pervasive Comput.}, vol. 5, no. 1, pp. 25--33, Jan.--Mar. 2006.
+\bibitem{hands23} T. Cheng, D. Shan, A. Hassen, R. Higgins, and D. Fouhey, ``Towards a richer 2D understanding of hands at scale,'' in \emph{Proc. Adv. Neural Inf. Process. Syst. (NeurIPS)}, 2023.
+\bibitem{yoloe} A. Wang, L. Liu, H. Chen, Z. Lin, J. Han, and G. Ding, ``YOLOE: Real-time seeing anything,'' in \emph{Proc. IEEE/CVF Int. Conf. Comput. Vis. (ICCV)}, 2025, arXiv:2503.07465.
+\bibitem{shopformer} N. Rashvand, G. Alinezhad Noghre, A. Danesh Pazho, B. Rahimi Ardabili, and H. Tabkhi, ``Shopformer: Transformer-based framework for detecting shoplifting via human pose,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. Workshops (CVPRW)}, 2025, arXiv:2504.19970.
+\bibitem{yolov8} G. Jocher, A. Chaurasia, and J. Qiu, \emph{Ultralytics YOLOv8}, 2023. [Online]. Available: \underline{https://github.com/ultralytics/ultralytics}
+\bibitem{coco} T.-Y. Lin \emph{et al.}, ``Microsoft COCO: Common objects in context,'' in \emph{Proc. Eur. Conf. Comput. Vis. (ECCV)}, 2014, pp. 740--755.
+\bibitem{sort} A. Bewley, Z. Ge, L. Ott, F. Ramos, and B. Upcroft, ``Simple online and realtime tracking,'' in \emph{Proc. IEEE Int. Conf. Image Process. (ICIP)}, 2016, pp. 3464--3468.
+\bibitem{bytetrack} Y. Zhang \emph{et al.}, ``ByteTrack: Multi-object tracking by associating every detection box,'' in \emph{Proc. Eur. Conf. Comput. Vis. (ECCV)}, 2022, arXiv:2110.06864.
+\bibitem{epic} D. Damen \emph{et al.}, ``Scaling egocentric vision: The EPIC-KITCHENS dataset,'' in \emph{Proc. Eur. Conf. Comput. Vis. (ECCV)}, 2018, pp. 720--736.
+\bibitem{hands100doh} D. Shan, J. Geng, M. Shu, and D. F. Fouhey, ``Understanding human hands in contact at internet scale,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2020.
+\bibitem{fasterrcnn} S. Ren, K. He, R. Girshick, and J. Sun, ``Faster R-CNN: Towards real-time object detection with region proposal networks,'' in \emph{Proc. Adv. Neural Inf. Process. Syst. (NIPS)}, 2015.
+\bibitem{detectron2} Y. Wu, A. Kirillov, F. Massa, W.-Y. Lo, and R. Girshick, \emph{Detectron2}, 2019. [Online]. Available: \underline{https://github.com/facebookresearch/detectron2}
+\bibitem{owlvit} M. Minderer \emph{et al.}, ``Simple open-vocabulary object detection with vision transformers,'' in \emph{Proc. Eur. Conf. Comput. Vis. (ECCV)}, 2022, arXiv:2205.06230.
+\bibitem{gdino} S. Liu \emph{et al.}, ``Grounding DINO: Marrying DINO with grounded pre-training for open-set object detection,'' in \emph{Proc. Eur. Conf. Comput. Vis. (ECCV)}, 2024, arXiv:2303.05499.
+\bibitem{vittrack} OpenCV Zoo, \emph{VitTrack: Object Tracking Model}, 2023. [Online]. Available: \underline{https://github.com/opencv/opencv\_zoo}
+\bibitem{stauffer} C. Stauffer and W. E. L. Grimson, ``Adaptive background mixture models for real-time tracking,'' in \emph{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 1999, pp. 246--252.
+\bibitem{zivkovic} Z. Zivkovic, ``Improved adaptive Gaussian mixture model for background subtraction,'' in \emph{Proc. Int. Conf. Pattern Recognit. (ICPR)}, 2004, pp. 28--31.
+\bibitem{porikli} F. Porikli, Y. Ivanov, and T. Haga, ``Robust abandoned object detection using dual foregrounds,'' \emph{EURASIP J. Adv. Signal Process.}, vol. 2008, 2008, Art. no. 197875.
+\bibitem{videomae} Z. Tong, Y. Song, J. Wang, and L. Wang, ``VideoMAE: Masked autoencoders are data-efficient learners for self-supervised video pre-training,'' in \emph{Proc. Adv. Neural Inf. Process. Syst. (NeurIPS)}, 2022, arXiv:2203.12602.
+\bibitem{sam2} N. Ravi \emph{et al.}, ``SAM 2: Segment anything in images and videos,'' 2024, arXiv:2408.00714.
+\bibitem{wilson} E. B. Wilson, ``Probable inference, the law of succession, and statistical inference,'' \emph{J. Amer. Stat. Assoc.}, vol. 22, no. 158, pp. 209--212, 1927.
+\end{thebibliography}
+
+\end{document}
