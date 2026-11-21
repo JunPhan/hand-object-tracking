@@ -112,6 +112,22 @@ class Params:
                                 # (another camera's angle and a half-seen body: one person up to ~0.45)
     nearest: int = 3            # a look is compared with a person's this many closest looks in a camera
                                 # (a person turning away looks unlike their mean, like their own back)
+    ghost_s: float = 1.0        # a new track whose box has not moved is not given an id this long ...
+    ghost_move: float = 0.05    # ... (moved: its centre or height off the first box by this many box
+                                #     heights) ...
+    ghost_spread: float = 0.04  # ... and after that, still unmoved with looks this alike (1 - cosine to
+                                # their mean, median), it is not a person: the pose model scoring a
+                                # chair or a lamp (2026-11-21 recording: chair 0.01-0.02 moved, looks
+                                # 0.009-0.033; people >= 0.11 moved, >= 0.048 looks). No id, never "in
+                                # one picture" with anyone (it had made one person two for good)
+    ghost_near_d: float = 0.2   # ... unless it starts where someone of this camera was lost moments
+                                # ago and looks this much like them (near_r, near_s): someone sitting
+                                # still, tracked again. The chair took a lost person's id at 0.29
+    dup_iou: float = 0.4       # two boxes in one picture overlapping this much (IoU) ...
+    dup_inside: float = 0.85    # ... the smaller this much inside the larger: the pose model boxed one
+                                # person twice (same recording: 0.50-0.65 / 0.89-1.00; a person and
+                                # something else <= 0.22 IoU). Not "two people in one picture", and the
+                                # person boxed already stays a candidate for the new track
     carry_s: float = 60.0
     decline_s: float = 10.0     # a camera that could not find an item it was handed: not again this soon
     hands: int = 2              # items one person can bring into a picture
@@ -152,6 +168,9 @@ class Track:
     looks: list = field(default_factory=list)       # while undecided
     last_look: float = -1e9
     box: tuple | None = None                        # first box seen (x1, y1, x2, y2) px
+    now_box: tuple | None = None                    # newest box
+    moved: bool = False                            # its box ever left the first one (ghost_move)
+    said_ghost: bool = False                        # --debug-identity said it is not a person
 
 
 @dataclass
@@ -218,6 +237,9 @@ class Registry:
                     tr = self.tracks[(cam, tid)] = Track(cam, tid, t, t)
                 if tr.box is None:
                     tr.box = tuple(map(float, box))
+                elif not tr.moved:
+                    tr.moved = self._moved(tr.box, box)
+                tr.now_box = tuple(map(float, box))
                 tr.last_seen = t
             for tid, v in looks.items():
                 tr = self.tracks.get((cam, tid))
@@ -230,6 +252,10 @@ class Registry:
             now = set(tids)
             # undecided tracks, the longest waiting first
             for tr in sorted((self.tracks[(cam, tid)] for tid in tids), key=lambda x: x.first_seen):
+                if tr.gid is None and self._maybe_ghost(tr, t):
+                    near = self._near(tr, t, now)
+                    if not (near and near[0][0] <= p.ghost_near_d):
+                        continue             # not moved yet: a person, or a chair the pose model scored
                 if tr.gid is None and not tr.looks and t - tr.first_seen > 3 * p.wait_s:
                     self._assign(tr, self._new_person(), t)     # never a clear look (always half hidden)
                 if tr.gid is not None or not tr.looks:
@@ -237,7 +263,7 @@ class Registry:
                 if len(tr.looks) < p.looks and t - tr.first_seen < p.wait_s and not self._near(tr, t, now):
                     continue
                 self._decide(tr, t, now)
-            here = set()
+            here = {}
             for tid in tids:
                 tr = self.tracks[(cam, tid)]
                 if tr.gid is not None:
@@ -245,13 +271,63 @@ class Registry:
                     person.last_seen = t
                     person.tracks[cam] = tid
                     person.where[cam] = (t, tuple(map(float, boxes[tid])))
-                    here.add(tr.gid)
-            here = sorted(here)
-            for i, a in enumerate(here):
-                for b in here[i + 1:]:
-                    self.together.add(frozenset((a, b)))
+                    here.setdefault(tr.gid, []).append(boxes[tid])
+            gids = sorted(here)
+            for i, a in enumerate(gids):
+                for b in gids[i + 1:]:
+                    # one person boxed twice is not two people in one picture
+                    if not any(self._same_box(ba, bb) for ba in here[a] for bb in here[b]):
+                        self.together.add(frozenset((a, b)))
             self._forget(t)
             return {tid: self.tracks[(cam, tid)].gid for tid in tids}
+
+    def _same_box(self, a, b):
+        """Two boxes in one picture that are one person boxed twice (dup_iou, dup_inside)?"""
+        if a is None or b is None:
+            return False
+        ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+        iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+        inter = ix * iy
+        aa, bb = (a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])
+        if aa <= 0 or bb <= 0:
+            return False
+        return (inter / (aa + bb - inter) >= self.p.dup_iou
+                and inter / min(aa, bb) >= self.p.dup_inside)
+
+    def _other_here(self, tr, person, now):
+        """Is `person` someone else in this picture now (a track of theirs here,
+        not boxing the same body as tr)?"""
+        tid = person.tracks.get(tr.cam)
+        if tid is None or tid not in now or tid == tr.tid:
+            return False
+        theirs = self.tracks.get((tr.cam, tid))
+        return not (theirs is not None and self._same_box(theirs.now_box, tr.now_box))
+
+    def _moved(self, first, box):
+        """Has a box left the track's first box (ghost_move box heights)?"""
+        h = max(1.0, first[3] - first[1])
+        dc = np.hypot((box[0] + box[2] - first[0] - first[2]) / 2, (box[1] + box[3] - first[1] - first[3]) / 2)
+        return dc > self.p.ghost_move * h or abs((box[3] - box[1]) - h) > self.p.ghost_move * h
+
+    def _maybe_ghost(self, tr, t):
+        """An undecided track not to decide now: never moved, and either too new
+        to tell or, by now, looking the same in every look (a thing, not a person)."""
+        if tr.moved:
+            return False
+        if t - tr.first_seen < self.p.ghost_s:
+            return True
+        if len(tr.looks) < 2:
+            return True
+        q = np.asarray(tr.looks, float)
+        q = q / (np.linalg.norm(q, axis=1, keepdims=True) + 1e-9)
+        m = q.mean(axis=0)
+        m = m / (np.linalg.norm(m) + 1e-9)
+        ghost = float(np.median(1.0 - q @ m)) <= self.p.ghost_spread
+        if ghost and self.p.debug and not tr.said_ghost:
+            tr.said_ghost = True
+            print(f"[identity] {tr.cam} track {tr.tid}: not moved, every look alike: "
+                  f"no id while it stays put (a thing, or someone very still)")
+        return ghost
 
     def looked(self, cam, t, tids):
         """A look of these tracks was sent to the ReID model now."""
@@ -274,8 +350,7 @@ class Registry:
         out = []
         for person in self.people.values():
             seen = person.where.get(tr.cam)
-            tid = person.tracks.get(tr.cam)
-            if seen is None or (tid in now and tid != tr.tid) or t - seen[0] > self.p.near_s:
+            if seen is None or self._other_here(tr, person, now) or t - seen[0] > self.p.near_s:
                 continue
             b = seen[1]
             h = max(1.0, b[3] - b[1], tr.box[3] - tr.box[1])
@@ -305,8 +380,7 @@ class Registry:
         q = q / (np.linalg.norm(q) + 1e-9)
         dists = []
         for person in self.people.values():
-            tid = person.tracks.get(tr.cam)
-            if tid is not None and tid in now and tid != tr.tid:
+            if self._other_here(tr, person, now):
                 continue                 # in this picture already: someone else
             if not person.looks:
                 continue                 # never seen clearly: nothing to compare with
