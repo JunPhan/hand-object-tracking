@@ -20,8 +20,10 @@ the item events, and the clips. The clips go to tools/out/cameras_<time>/
 (clips.json, clips/...; real people: tools/out/ is git-ignored), with
 events.csv: every item event (seconds from the start, camera, type, item,
 person), ids as they ended up after every merge, for tools/score.py to
-compare with what really happened. Server options go after "--", e.g.
--- --no-item-models.
+compare with what really happened. --video OUT.mp4 also writes the cameras
+side by side, each person's box and id drawn (one colour per id, the same
+in every camera: one person, one colour; grey: no id), and the items.
+Server options go after "--", e.g. -- --no-item-models.
 """
 
 import argparse
@@ -34,7 +36,9 @@ import sys
 import time
 from collections import deque
 
+import av
 import cv2
+import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACK_END = os.path.abspath(os.path.join(HERE, ".."))
@@ -105,6 +109,58 @@ class Video:
         return self.frame
 
 
+PANEL_W, PANEL_H = 960, 540
+
+
+def id_colour(gid):
+    """One colour per person id, the same in every camera (BGR)."""
+    hue = (gid * 47) % 180
+    return tuple(int(c) for c in cv2.cvtColor(np.uint8([[[hue, 200, 255]]]), cv2.COLOR_HSV2BGR)[0, 0])
+
+
+def draw_panel(frame, out, name, t):
+    """A camera's frame for --video: its items (as clips draw them), each person's
+    box and id (one colour per id across cameras; grey: no id yet, or none)."""
+    img = cv2.resize(frame, (PANEL_W, PANEL_H), interpolation=cv2.INTER_AREA)
+    if out.get("items"):
+        img = following.draw_items(img, out["items"])
+    for b in out.get("boxes") or ():
+        p1 = (int(b["x1"] * PANEL_W), int(b["y1"] * PANEL_H))
+        p2 = (int(b["x2"] * PANEL_W), int(b["y2"] * PANEL_H))
+        gid = b["trackId"]
+        col = (150, 150, 150) if gid is None else id_colour(gid)
+        cv2.rectangle(img, p1, p2, col, 3 if gid is not None else 1)
+        label = f"#{gid}" if gid is not None else "no id"
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2)
+        cv2.rectangle(img, (p1[0], max(0, p1[1] - th - 10)), (p1[0] + tw + 8, max(th + 10, p1[1])), col, -1)
+        cv2.putText(img, label, (p1[0] + 4, max(th + 4, p1[1] - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
+                    (0, 0, 0), 2, cv2.LINE_AA)
+    cv2.rectangle(img, (0, 0), (PANEL_W, 34), (0, 0, 0), -1)
+    cv2.putText(img, f"{name}   {t:6.1f}s", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2, cv2.LINE_AA)
+    return img
+
+
+class SideBySide:
+    """--video: every camera's latest drawn frame side by side, one picture per step, H.264."""
+
+    def __init__(self, path, n, fps):
+        self.container = av.open(path, mode="w")
+        self.stream = self.container.add_stream("libx264", rate=round(fps))
+        self.stream.width, self.stream.height, self.stream.pix_fmt = PANEL_W * n, PANEL_H, "yuv420p"
+        self.stream.options = {"crf": "26", "preset": "veryfast"}
+        self.panels = [np.zeros((PANEL_H, PANEL_W, 3), np.uint8) for _ in range(n)]
+
+    def write(self):
+        frame = av.VideoFrame.from_ndarray(np.hstack(self.panels), format="bgr24")
+        for packet in self.stream.encode(frame):
+            self.container.mux(packet)
+
+    def close(self):
+        for packet in self.stream.encode():
+            self.container.mux(packet)
+        self.container.close()
+
+
 def start_of(path):
     """When a recording started (epoch s): its .json from record_camera.py, else its file name."""
     side = os.path.splitext(path)[0] + ".json"
@@ -126,8 +182,9 @@ async def run(a, videos, names):
     t_end = t0 + a.seconds if a.seconds else None
     step, t, seen = 1.0 / engine.cfg.camera_fps, t0, {}
     events = []
+    video = SideBySide(a.video, len(workers), engine.cfg.camera_fps) if a.video else None
     while not all(v.done for v in videos) and (t_end is None or t < t_end):
-        for w, v in zip(workers, videos):
+        for k, (w, v) in enumerate(zip(workers, videos)):
             frame = v.at(t)
             if frame is None:
                 continue
@@ -136,6 +193,8 @@ async def run(a, videos, names):
                 continue
             if following.enabled():
                 await asyncio.to_thread(following.apply, w.session, t, frame, out, w.camera)
+            if video is not None:
+                video.panels[k] = draw_panel(frame, out, w.camera["name"], t - t0)
             jpeg = cams.display_jpeg(frame)
             w._feed(t, jpeg, out.get("items") or [])      # offline: every frame is analysed
             w._track_clip(t, out.get("items") or [])
@@ -144,8 +203,13 @@ async def run(a, videos, names):
             if seen.get(w.id) != who:
                 seen[w.id] = who
                 print(f"{t - t0:7.1f}s {w.camera['name']}: {' '.join(who) or '-'}", flush=True)
+        if video is not None:
+            video.write()
         await asyncio.sleep(0)            # the joiner's tick
         t += step
+    if video is not None:
+        video.close()
+        print(f"video: {a.video}")
     for w in workers:
         if w.clip:
             w._finish_clip()
@@ -175,6 +239,8 @@ def main():
     ap.add_argument("--skip", type=float, default=0, help="start this many seconds into the shared clock")
     ap.add_argument("--seconds", type=float, default=None, help="stop after this many seconds")
     ap.add_argument("--debug-identity", action="store_true", help="print every id decision")
+    ap.add_argument("--video", help="also write the cameras side by side to this .mp4: each person's box "
+                                    "and id (one colour per id, the same in every camera), the items")
     ap.add_argument("--out", default=os.path.join(HERE, "out"))
     a = ap.parse_args(argv)
     if a.split:
