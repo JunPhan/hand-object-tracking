@@ -22,13 +22,17 @@ Each enabled camera gets a CameraWorker:
                           it was put down (or carried out of the picture), the
                           path drawn on the video; items moved meanwhile join
                           the clip. At most --clip-max-seconds. A sensor clip
-                          is --clip-seconds long. Clips never repeat footage.
-                          Written as H.264 MP4.
-    ClipJoiner            an item carried from one camera's picture into
-                          another's (tracking/identity): the cameras' clips of
-                          its journey become ONE clip, cut from camera to
-                          camera to whichever sees the item, the camera's name
-                          on the picture.
+                          is --clip-seconds long. A camera's clips never repeat
+                          its footage. Written as H.264 MP4.
+    ClipJoiner            an item seen in more than one camera's picture
+                          (tracking/identity: the cameras overlap, or it was
+                          carried from one into another): ONE clip of its
+                          journey, from its pick to its end, cut from camera
+                          to camera to whichever shows the item itself best,
+                          the camera's name on the picture; the items only one
+                          camera saw get that camera's clip, around them. Those
+                          clips may show the same moments: each is the evidence
+                          of its own items, and draws only them.
 """
 
 import asyncio
@@ -68,6 +72,8 @@ ITEM_STATE_VI = {"placed": "đặt lại", "gone": "mang ra khỏi hình"}
 JOIN_TICK_S = 1.0                # how often parked clips are checked
 SWITCH_HOLD_S = 0.7              # a journey clip stays on a camera that lost sight of the item this briefly
 MIN_SEGMENT_S = 1.0              # ... and never shows a camera for less than this (no flicker)
+EVENT_S = 1.5                    # ... and shows a pick from just before until this long after it, and
+                                 # a put-down from this long before, in the camera where it happened
 
 
 def mmss(ms):
@@ -247,28 +253,48 @@ def encode_segments(segments, fps, path):
         container.close()
 
 
-def journey_cuts(parts, ids, fps):
+def _sight(f, ids):
+    """How well a clip frame shows the journey's items: 2 the item itself (held,
+    its box seen; or put down HERE moments ago: where it lies), 1 only the hand
+    that holds it (no box: followed from the hand, e.g. carried in), 0 none."""
+    best = 0
+    for i in (f[2] if len(f) > 2 and f[2] else ()):
+        if i["id"] not in ids:
+            continue
+        if i["state"] == "held":
+            best = max(best, 2 if i.get("box") else 1)
+        elif (i["state"] == "placed" and i.get("endedIn") is None and i.get("endT") is not None
+              and f[0] - i["endT"] <= ITEM_TAIL_S):
+            best = 2
+    return best
+
+
+def journey_cuts(parts, ids, fps, moments=()):
     """How a journey clip cuts between cameras. parts: [clip] of several
     cameras (each {"start", "end", "frames": [(t, jpeg, items)]}), ids: the
-    items of the journey. -> [(part index, t0, t1)] in time order: at each
-    moment the camera that sees one of the items held, staying on the camera
-    already shown while it does; else the one shown, else any recording;
-    moments no camera recorded are left out."""
+    items of the journey; moments: [(t0, t1, {part index})] around a pick or a
+    put-down, the parts of the camera where it happened, shown then above all
+    (several items at once: another item held in the other camera hid the
+    put-down). -> [(part index, t0, t1)] in time order: at each
+    moment the camera that shows the items best (_sight: the item itself over
+    a hand guessed to hold it; where it was put down, there), staying on the
+    camera already shown unless another shows them clearly better; moments no
+    camera recorded are left out. (It stayed on a camera while that camera
+    saw ANY item of the journey held: the put-down in the other camera, and
+    items only the other camera saw, were never shown.)"""
     looks = []
     for clip in parts:
-        times = [f[0] for f in clip["frames"]]
-        held = [any(i["id"] in ids and i["state"] == "held" for i in (f[2] if len(f) > 2 and f[2] else ()))
-                for f in clip["frames"]]
-        looks.append((times, held))
+        looks.append(([f[0] for f in clip["frames"]], [_sight(f, ids) for f in clip["frames"]]))
 
-    def sees(k, t):
-        times, held = looks[k]
+    def sight(k, t):
+        """Best sight of camera k over the last SWITCH_HOLD_S (a moment's miss keeps it)."""
+        times, score = looks[k]
         j = bisect.bisect_right(times, t) - 1
+        best = 0
         while j >= 0 and times[j] >= t - SWITCH_HOLD_S:
-            if held[j]:
-                return True
+            best = max(best, score[j])
             j -= 1
-        return False
+        return best
 
     t0 = min(c["start"] for c in parts)
     t1 = max(c["end"] for c in parts)
@@ -277,9 +303,15 @@ def journey_cuts(parts, ids, fps):
     for k in range(int((t1 - t0) / step) + 1):
         t = t0 + k * step
         cover = [i for i, c in enumerate(parts) if c["start"] <= t <= c["end"]]
-        if not (cur in cover and sees(cur, t)):
-            seeing = [i for i in cover if sees(i, t)]
-            cur = seeing[0] if seeing else cur if cur in cover else cover[0] if cover else None
+        if not cover:
+            cur = None
+        else:
+            now = [m for m in moments if m[0] <= t <= m[1]]
+            there = min(now, key=lambda m: m[0])[2] if now else ()    # the earliest of them
+            s = {i: 3 if i in there else sight(i, t) for i in cover}
+            top = max(s.values())
+            if not (cur in cover and s[cur] == top):
+                cur = next(i for i in cover if s[i] == top)
         if runs and runs[-1][0] == cur and t - runs[-1][2] <= step * 1.5:
             runs[-1][2] = t
         else:
@@ -660,6 +692,43 @@ def _describe(items, where=None):
     return "; ".join(said)
 
 
+def _item_runs(clips, ids):
+    """Items of `ids` in these clips -> [(ids, t0, t1)]: each item from a moment
+    before its pick (the first camera's) to a moment after its end (the last;
+    still held: its clip's end), items whose spans overlap in one run."""
+    spans = {}
+    for c in clips:
+        for i, it in c["items"].items():
+            if i not in ids:
+                continue
+            a = it["pickT"] - ITEM_PREROLL_S
+            b = (it["endT"] if it["endT"] is not None else c["end"]) + ITEM_TAIL_S
+            old = spans.get(i)
+            spans[i] = (a, b) if old is None else (min(old[0], a), max(old[1], b))
+    runs = []
+    for i, (a, b) in sorted(spans.items(), key=lambda kv: kv[1][0]):
+        if runs and a <= runs[-1][2]:
+            runs[-1][0].add(i)
+            runs[-1][2] = max(runs[-1][2], b)
+        else:
+            runs.append([{i}, a, b])
+    return [(r[0], r[1], r[2]) for r in runs]
+
+
+def _excerpt(clip, a, b, ids):
+    """The part of a clip from a to b, its items and drawings only those of
+    `ids` -> a clip (as _save_clip / journey_cuts take), or None (nothing there)."""
+    a, b = max(a, clip["start"]), min(b, clip["end"])
+    if b - a < 0.5:
+        return None
+    frames = [(f[0], f[1], [i for i in (f[2] if len(f) > 2 and f[2] else ()) if i["id"] in ids])
+              for f in clip["frames"] if a - 1.0 <= f[0] <= b]      # one before a: the picture at a
+    items = {i: it for i, it in clip["items"].items() if i in ids}
+    if not frames or not items:
+        return None
+    return {**clip, "start": a, "end": b, "frames": frames, "items": items}
+
+
 class ClipJoiner:
     """The server's clips of one item journey across cameras -> one clip.
 
@@ -668,8 +737,9 @@ class ClipJoiner:
     yet to show up: identity.Registry), or in another camera's clip still
     being recorded, is parked; the clips of the same items that finish later
     join it. When none of its items can go on any more, the parked clips are
-    written as one (journey_cuts: from camera to camera); a clip that never
-    had company is written as it is."""
+    written (_save: a journey clip per run of items seen in more than one
+    camera, journey_cuts from camera to camera; a clip per camera of the
+    items only it saw); a clip that never had company is written as it is."""
 
     def __init__(self, hub):
         self.hub = hub
@@ -728,12 +798,39 @@ class ClipJoiner:
             await asyncio.gather(*self.finishing, return_exceptions=True)
 
     def _save(self, group):
+        """A clip alone: as it is. Clips of several cameras: a journey clip for
+        each run of items seen in more than one camera (crossing), only those
+        items, from their pick to their end; then, for each camera, a clip of
+        the items only it saw, around those items. The clips may show the
+        same moments (the cameras overlap): each is the evidence of its items.
+        (It was one clip of every item of every joined clip: a single crossing
+        item made a 2-minute clip of eight, cut to the wrong camera.)"""
         parts = sorted(group["parts"], key=lambda p: p[1]["start"])
-        if len({id(w) for w, _ in parts}) == 1 and len(parts) == 1:
+        if len(parts) == 1:
             worker, clip = parts[0]
-            coro = worker._save_clip(clip)
-        else:
-            coro = self._save_journey(parts, group["ids"])
+            self._spawn(worker._save_clip(clip))
+            return
+        for worker, clip in parts:       # a sensor's clip stays whole
+            if clip["trigger"] != "item":
+                self._spawn(worker._save_clip(clip))
+        parts = [(w, c) for w, c in parts if c["trigger"] == "item"]
+        cams = {}
+        for w, c in parts:
+            for i in c["items"]:
+                cams.setdefault(i, set()).add(w.id)
+        crossing = {i for i, c in cams.items() if len(c) > 1}
+        for ids, a, b in _item_runs([c for _, c in parts], crossing):
+            cut = [(w, ex) for w, c in parts if (ex := _excerpt(c, a, b, ids)) is not None]
+            if cut:
+                self._spawn(self._save_journey(cut, ids))
+        for w, c in parts:               # items only this camera saw
+            own = set(c["items"]) - crossing
+            for ids, a, b in _item_runs([c], own):
+                ex = _excerpt(c, a, b, ids)
+                if ex is not None:
+                    self._spawn(w._save_clip(ex))
+
+    def _spawn(self, coro):
         task = asyncio.create_task(coro)
         self.finishing.add(task)
         task.add_done_callback(self.finishing.discard)
@@ -741,7 +838,27 @@ class ClipJoiner:
     async def _save_journey(self, parts, ids):
         store, fps = self.hub.clips, clip_fps()
         clips = [clip for _, clip in parts]
-        cuts = journey_cuts(clips, ids, fps)
+        # each item once: its pick from the camera that saw it first, its end from where it ended
+        merged = {}
+        for (worker, clip) in parts:
+            for it in clip["items"].values():
+                m = merged.setdefault(it["id"], {"first": (worker, it), "last": (worker, it)})
+                if it["pickT"] < m["first"][1]["pickT"]:
+                    m["first"] = (worker, it)
+                last = m["last"][1]
+                ends = (it["endT"] is None, it.get("endedIn") is None, it["endT"] or 0)
+                if ends > (last["endT"] is None, last.get("endedIn") is None, last["endT"] or 0):
+                    m["last"] = (worker, it)
+        # around each pick and each put-down: the camera where it happened
+        moments = []
+        for m in merged.values():
+            (w0, a), (w1, b) = m["first"], m["last"]
+            moments.append((a["pickT"] - ITEM_PREROLL_S, a["pickT"] + EVENT_S,
+                            {k for k, (w, _) in enumerate(parts) if w is w0}))
+            if b["endT"] is not None:
+                moments.append((b["endT"] - EVENT_S, b["endT"] + ITEM_TAIL_S,
+                                {k for k, (w, _) in enumerate(parts) if w is w1}))
+        cuts = journey_cuts(clips, ids, fps, moments)
         if not cuts:
             return
         out0, segments, runs = 0.0, [], []
@@ -772,17 +889,6 @@ class ClipJoiner:
             print(f"[camera] journey clip not saved: {e}")
             return
         duration_ms = int(total * 1000)
-        # each item once: its pick from the camera that saw it first, its end from where it ended
-        merged = {}
-        for (worker, clip) in parts:
-            for it in clip["items"].values():
-                m = merged.setdefault(it["id"], {"first": (worker, it), "last": (worker, it)})
-                if it["pickT"] < m["first"][1]["pickT"]:
-                    m["first"] = (worker, it)
-                last = m["last"][1]
-                ends = (it["endT"] is None, it.get("endedIn") is None, it["endT"] or 0)
-                if ends > (last["endT"] is None, last.get("endedIn") is None, last["endT"] or 0):
-                    m["last"] = (worker, it)
         items = []
         for m in sorted(merged.values(), key=lambda m: m["first"][1]["pickT"]):
             (w0, a), (w1, b) = m["first"], m["last"]
