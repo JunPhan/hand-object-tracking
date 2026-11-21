@@ -604,6 +604,12 @@ def across_cameras(ok):
         return v / np.linalg.norm(v)
     bases = [b / np.linalg.norm(b) for b in rng.normal(0, 1, (3, 512))]
 
+    def colours_of(main):                    # a made-up item look: most pixels in one hue bin
+        hs = np.full(72, 0.002, np.float32)
+        hs[main] = 1.0
+        v = np.full(identity.ITEM_V_BINS, 1.0, np.float32)
+        return np.concatenate([hs / hs.sum(), v / v.sum()])
+
     def half_seen(base, d=0.35):              # the same person, only partly seen: d away from `base`
         r = rng.normal(0, 1, base.shape)
         r -= (r @ base) * base
@@ -686,6 +692,50 @@ def across_cameras(ok):
     for i in busy + [busy_c]:
         for c in ("A", "C"):
             ids.ended(c, i, "placed", t + 1)
+
+    # 2026-11-22: two people in F, one of them (#q) half seen alone in E. #p picks in F, #q in E
+    # a moment later: the moment alone must not make #q in E #p (it did: every pick of #q in E
+    # then went to #p in F); with the items' looks, unlike -> never joined
+    two, t2, rng2 = identity.Registry(), 0.0, np.random.default_rng(7)   # its own draws: the
+    # tests after it see the same numbers as before it was added
+
+    def look2(base, d=0.0):
+        v = base + rng2.normal(0, 0.03, base.shape)
+        v /= np.linalg.norm(v)
+        if d:
+            r = rng2.normal(0, 1, base.shape)
+            r -= (r @ v) * v
+            r /= np.linalg.norm(r)
+            v = (1.0 - d) * v + np.sqrt(1 - (1.0 - d) ** 2) * r
+        return v
+    for _ in range(4):
+        got_f = two.update("F", t2, {31: left, 32: right}, {31: look2(bases[0]), 32: look2(bases[1])})
+        t2 += 0.5
+    r = rng2.normal(0, 1, 512)               # E's view: ~0.5 from both, as on 2026-11-22 (0.52, 0.43):
+    r -= (r @ bases[0]) * bases[0] + (r @ bases[1]) * bases[1]    # not clearly apart from #p
+    seen_e = 0.5 * bases[0] + 0.5 * bases[1] + np.sqrt(0.5) * r / np.linalg.norm(r)
+    seen_e /= np.linalg.norm(seen_e)
+    for _ in range(8):
+        got_e2 = two.update("E", t2, {41: left}, {41: look2(seen_e)})
+        two.update("F", t2, {31: left, 32: right}, {})
+        t2 += 0.5
+    p_item, q_item = two.new_item_id(), two.new_item_id()
+    two.picked("F", "Cam F", p_item, 31, t2)
+    two.picked("E", "Cam E", q_item, 41, t2 + 0.8)
+    for k in range(6):                       # held 3 s at once; looks of the items from the second on
+        t2 += 0.5
+        two.update("F", t2, {31: left, 32: right}, {})
+        two.update("E", t2, {41: left}, {})
+        if k:
+            two.item_look("F", p_item, colours_of(10))
+            two.item_look("E", q_item, colours_of(50))
+        two.holding("F", t2, {p_item: 31}, seen={p_item})
+        two.holding("E", t2, {q_item: 41}, seen={q_item})
+    good = (two.renamed("E") == {} and q_item in two.journeys
+            and two.gid("E", 41) not in (None, got_f[31]) and got_f[31] != got_f[32])
+    ok = check(ok, good, f"two people in F (#{got_f[31]} picks), one half seen in E (#{got_e2[41]} picks 0.8 s "
+                         f"later), the items unlike -> not joined: E #{two.gid('E', 41)}, items "
+                         f"{sorted(two.journeys)}")
 
     # one item in hand in each of P and Q, picked 3 s apart, under two ids: held at once -> one
     for _ in range(4):

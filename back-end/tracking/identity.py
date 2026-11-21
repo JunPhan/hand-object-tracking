@@ -115,6 +115,8 @@ class Params:
     ghost_s: float = 1.0        # a new track whose box has not moved is not given an id this long ...
     ghost_move: float = 0.05    # ... (moved: its centre or height off the first box by this many box
                                 #     heights) ...
+    ghost_frames: int = 3       # ... for this many frames in a row (a small box's jitter alone moved a
+                                #     figurine on a shelf, 2026-11-22: it got a person's id again)
     ghost_spread: float = 0.04  # ... and after that, still unmoved with looks this alike (1 - cosine to
                                 # their mean, median), it is not a person: the pose model scoring a
                                 # chair or a lamp (2026-11-21 recording: chair 0.01-0.02 moved, looks
@@ -169,7 +171,8 @@ class Track:
     last_look: float = -1e9
     box: tuple | None = None                        # first box seen (x1, y1, x2, y2) px
     now_box: tuple | None = None                    # newest box
-    moved: bool = False                            # its box ever left the first one (ghost_move)
+    moved: bool = False                            # its box left the first one (ghost_move) ...
+    off_frames: int = 0                            # ... for ghost_frames frames in a row (so far)
     said_ghost: bool = False                        # --debug-identity said it is not a person
 
 
@@ -190,6 +193,7 @@ class Journey:
     twin: int | None = None        # another camera's item picked at the same moment: joined once both
                                    # are seen as objects (a guessed pick is not evidence)
     declined: dict = field(default_factory=dict)    # camera -> when it could not find it
+    crowd: int = 1                 # people in its camera's picture when it was picked
 
 
 class Registry:
@@ -238,7 +242,8 @@ class Registry:
                 if tr.box is None:
                     tr.box = tuple(map(float, box))
                 elif not tr.moved:
-                    tr.moved = self._moved(tr.box, box)
+                    tr.off_frames = tr.off_frames + 1 if self._moved(tr.box, box) else 0
+                    tr.moved = tr.off_frames >= p.ghost_frames
                 tr.now_box = tuple(map(float, box))
                 tr.last_seen = t
             for tid, v in looks.items():
@@ -302,6 +307,12 @@ class Registry:
             return False
         theirs = self.tracks.get((tr.cam, tid))
         return not (theirs is not None and self._same_box(theirs.now_box, tr.now_box))
+
+    def _crowd(self, cam, t):
+        """People in a camera's picture now: its tracks seen this moment that are
+        people (an id, or a box that has moved; not a chair the pose model scored)."""
+        return sum(1 for (c, _), tr in self.tracks.items()
+                   if c == cam and t - tr.last_seen <= 0.5 and (tr.gid is not None or tr.moved))
 
     def _moved(self, first, box):
         """Has a box left the track's first box (ghost_move box heights)?"""
@@ -699,7 +710,7 @@ class Registry:
                     j = self._likeliest(came, tr, gid)
                     if j is not None:
                         return self._join(j, tr, gid, cam, t, "the item came along")
-            j = Journey(item_id, cam, t, gid=gid, holder=(cam, tid), twin=twin)
+            j = Journey(item_id, cam, t, gid=gid, holder=(cam, tid), twin=twin, crowd=self._crowd(cam, t))
             j.cams[cam] = "held"
             self.journeys[item_id] = j
             return item_id
@@ -723,6 +734,16 @@ class Registry:
                 if self.p.debug:
                     print(f"[identity] item {j.id} (#{j.gid}) and item {tw.id} (#{tw.gid}) picked at once, "
                           f"but the people look apart" + (f" and the items only {sim:.2f} alike" if sim else ""))
+                j.twin = None
+                continue
+            if max(j.crowd, tw.crowd) > 1 and (sim is None or sim < self.p.item_sim):
+                # someone else in one of the pictures may have made the other pick:
+                # the moment alone says nothing, the items must look alike
+                if sim is None:
+                    continue             # no look of the items yet: wait for one
+                if self.p.debug:
+                    print(f"[identity] item {j.id} (#{j.gid}) and item {tw.id} (#{tw.gid}) picked at once, "
+                          f"but {max(j.crowd, tw.crowd)} people in one picture and the items only {sim:.2f} alike")
                 j.twin = None
                 continue
             a = next((c for c, s in j.cams.items() if s == "held"), j.cam)
@@ -788,6 +809,8 @@ class Registry:
                                 why = "the holders look apart"
                         if why is None and sim is None and not single:
                             why = "several items in hand, no look of them yet"
+                        if why is None and sim is None and max(ja.crowd, jb.crowd) > 1:
+                            why = "several people in one picture, no look of the items yet"
                         if why is None and sim is not None and sim < self.p.item_sim:
                             why = f"they look different ({sim:.2f})"
                         if why is not None:
