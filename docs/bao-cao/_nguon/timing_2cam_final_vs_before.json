@@ -1,0 +1,145 @@
+{
+ "final": {
+  "frames": 11074,
+  "minutes": 11.0,
+  "gpu_util_p50": 19.0,
+  "analysed_fps_all": 8.45,
+  "by_people": {
+   "1": {
+    "frames": 172,
+    "result_ms": 158.7,
+    "pose_ms": 75.9,
+    "engine_ms": 82.8,
+    "items_ms": 56.9
+   },
+   "2": {
+    "frames": 5817,
+    "result_ms": 153.7,
+    "pose_ms": 74.6,
+    "engine_ms": 76.7,
+    "items_ms": 53.2
+   },
+   "3": {
+    "frames": 4100,
+    "result_ms": 162.0,
+    "pose_ms": 73.7,
+    "engine_ms": 77.7,
+    "items_ms": 57.7
+   },
+   "4": {
+    "frames": 809,
+    "result_ms": 199.0,
+    "pose_ms": 77.1,
+    "engine_ms": 87.4,
+    "items_ms": 72.4
+   },
+   "5": {
+    "frames": 111,
+    "result_ms": 186.1,
+    "pose_ms": 71.5,
+    "engine_ms": 78.7,
+    "items_ms": 69.0
+   },
+   "6": {
+    "frames": 65,
+    "result_ms": 170.2,
+    "pose_ms": 69.3,
+    "engine_ms": 71.0,
+    "items_ms": 61.0
+   }
+  },
+  "fps_by_people": {
+   "2": {
+    "analysed_fps_p50": 9.0,
+    "windows_10s": 73
+   },
+   "3": {
+    "analysed_fps_p50": 9.3,
+    "windows_10s": 47
+   },
+   "4": {
+    "analysed_fps_p50": 9.2,
+    "windows_10s": 5
+   },
+   "5+": {
+    "analysed_fps_p50": 5.0,
+    "windows_10s": 4
+   }
+  }
+ },
+ "before_all": {
+  "frames": 32830,
+  "minutes": 40.8,
+  "gpu_util_p50": 27.0,
+  "analysed_fps_all": 6.71,
+  "by_people": {
+   "0": {
+    "frames": 12,
+    "result_ms": 97.0,
+    "pose_ms": 51.2,
+    "engine_ms": 51.2,
+    "items_ms": 23.4
+   },
+   "1": {
+    "frames": 502,
+    "result_ms": 109.0,
+    "pose_ms": 55.2,
+    "engine_ms": 55.2,
+    "items_ms": 29.3
+   },
+   "2": {
+    "frames": 4832,
+    "result_ms": 119.9,
+    "pose_ms": 58.9,
+    "engine_ms": 58.9,
+    "items_ms": 32.5
+   },
+   "3": {
+    "frames": 8908,
+    "result_ms": 145.5,
+    "pose_ms": 65.5,
+    "engine_ms": 65.5,
+    "items_ms": 46.9
+   },
+   "4": {
+    "frames": 11321,
+    "result_ms": 149.7,
+    "pose_ms": 63.4,
+    "engine_ms": 63.4,
+    "items_ms": 52.9
+   },
+   "5": {
+    "frames": 6060,
+    "result_ms": 159.5,
+    "pose_ms": 65.1,
+    "engine_ms": 65.1,
+    "items_ms": 58.2
+   },
+   "6": {
+    "frames": 1195,
+    "result_ms": 175.4,
+    "pose_ms": 70.0,
+    "engine_ms": 70.0,
+    "items_ms": 64.4
+   }
+  },
+  "fps_by_people": {
+   "2": {
+    "analysed_fps_p50": 9.6,
+    "windows_10s": 53
+   },
+   "3": {
+    "analysed_fps_p50": 6.7,
+    "windows_10s": 130
+   },
+   "4": {
+    "analysed_fps_p50": 6.9,
+    "windows_10s": 191
+   },
+   "5+": {
+    "analysed_fps_p50": 6.4,
+    "windows_10s": 100
+   }
+  }
+ }
+}

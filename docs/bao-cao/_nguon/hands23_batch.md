@@ -519,3 +519,61 @@ Số liệu nằm ở `camera_fps_15_vs_22.json`; video và kết quả từng l
 - Đổi lại, hình trên trang Monitor kém mượt hơn (15 thay vì 25 khung/giây).
 - **Kết luận:** lợi ích cho server nhỏ. Chỉ đáng dùng khi trình duyệt xem Monitor chạy trên cùng máy với server
   và CPU đang thiếu.
+
+## 15. Đo lại cả hệ thống sau mọi tối ưu: chạy thật 2 camera (05/12/2026, khoảng 19:20–19:31)
+
+### 15.1 Cách đo
+
+- Server chạy thật với 2 camera RTSP (khoảng 22–23 fps), có đủ các tối ưu ở mục 1–12:
+  - Hands23 dùng một worker chung.
+  - Mặt nạ cắt theo khung người.
+  - Tắt nén WebSocket.
+  - Chạy gối nhau.
+- `--display-fps` để mặc định là 25.
+- Bật `--timing-log data/timing_2cam_20261205g.jsonl` trong 11,0 phút, thu được 11 074 khung đã phân tích.
+- Báo cáo `tools/latency_report.py`: `timing_2cam_20261205_cuoi.report.json`.
+- So với lần đo đầu ngày (trước mọi tối ưu, chạy tuần tự, 40,8 phút): `timing_2cam_final_vs_before.json`.
+
+### 15.2 Kết quả từng camera
+
+| | Camera 1 | Camera 2 |
+|---|---|---|
+| fps gửi / phân tích / hiển thị | 22,74 / 8,51 / 20,77 | 23,04 / 8,39 / 20,82 |
+| Ra kết quả p50 / p95 (ms) | 160 / 343 | 159 / 343 |
+| Pose (engine) p50 (ms) | 77 | 78 |
+| Theo dõi món p50 (ms) | 57 | 55 |
+| Hands23: số lần nhìn/s | 1,18 | 1,15 |
+| Hands23: ms p50 / p95 | 524 / 1062 | 526 / 1050 |
+| Hands23: thời gian mô hình p50 (ms) | 317 | 317 |
+| Hands23: thời gian đổi cỡ ảnh p50 (ms) | 24 | 24 |
+| Trễ báo lấy món p50 / p95 | 1,4 s / 38,4 s | 1,3 s / 6,2 s |
+
+GPU: p50 19 %, p95 58 %, bộ nhớ tối đa 4513 MiB.
+
+### 15.3 So với đầu ngày, theo số người trong khung
+
+| Số người | fps phân tích p50, đầu ngày (số cửa sổ 10 s) | fps phân tích p50, sau tối ưu (số cửa sổ 10 s) |
+|---|---|---|
+| 2 | 9,6 (53) | 9,0 (73) |
+| 3 | 6,7 (130) | 9,3 (47) |
+| 4 | 6,9 (191) | 9,2 (5) |
+| 5+ | 6,4 (100) | 5,0 (4) |
+| **Trung bình mỗi camera** | **6,71** | **8,45** |
+
+### 15.4 Nhận xét
+
+- fps phân tích trung bình mỗi camera tăng từ 6,71 lên 8,45 (+26 %). Lúc có 3 người tăng từ 6,7 lên 9,3 (+39 %).
+- Mức này thấp hơn phép phát lại ở mục 12 (12,4 fps), vì hai lần đo khác nhau ở các điểm sau:
+  - Cảnh khác nhau: lần này chủ yếu có 2–3 người. Nhóm 4 và 5+ người chỉ có 5 và 4 cửa sổ, quá ít để kết luận.
+  - Hands23 chậm bất thường. Thời gian mô hình p50 là 317 ms, so với 148 ms lúc server chạy ở mục 6 và 62 ms
+    khi chạy một mình. Nhiều khả năng do tranh GPU/CPU với pose, YOLOE và trình duyệt chạy cùng máy.
+  - Pose cũng chậm hơn: p50 khoảng 75 ms, so với khoảng 68 ms trong phép phát lại.
+- Hai cách lấy mẫu CPU cho kết quả khác nhau, nên chưa dùng số CPU của lần này:
+  - Mẫu 5 s bằng Get-Process: python 10,3 core, trình duyệt 1,1 core.
+  - `cpu.sh`: 4,3 core, máy 17 %. Mẫu này có lẽ rơi vào lúc vắng hoặc lấy nhầm tiến trình.
+- Trễ báo lấy món p95 của Camera 1 là 38,4 s, nhưng chỉ có 15 sự kiện. Đây là giá trị ngoại lai, nên xem lại sự
+  kiện đó trước khi dùng số p95 này.
+- **Kết luận cho báo cáo:**
+  - Số chính để so tối ưu là phép phát lại công bằng ở mục 12.
+  - Lần chạy thật này xác nhận hệ thống sau tối ưu nhanh hơn trong vận hành thật, nhưng mức tăng phụ thuộc vào
+    cảnh.
