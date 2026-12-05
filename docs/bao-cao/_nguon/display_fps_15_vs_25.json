@@ -1,0 +1,141 @@
+{
+ "note": "crowded pair 20261205_173509 (22 fps), replayed through CameraWorker, overlap mode, --display-fps 25 vs 15, order 25,15,15,25; no browser viewer (WebSocket sending not measured)",
+ "runs": [
+  {
+   "file": "result_display15_185456.json",
+   "display_fps": 15.0,
+   "cpu_cores": 10.31,
+   "gpu_p50": 27.5,
+   "events": 110,
+   "fps": {
+    "Camera 1": 12.73,
+    "Camera 2": 12.81
+   },
+   "result_ms_p50": {
+    "Camera 1": 146.2,
+    "Camera 2": 138.1
+   },
+   "result_ms_p95": {
+    "Camera 1": 233.6,
+    "Camera 2": 234.2
+   },
+   "pose_ms_p50": {
+    "Camera 1": 68.5,
+    "Camera 2": 68.3
+   },
+   "items_ms_p50": {
+    "Camera 1": 51.2,
+    "Camera 2": 45.1
+   }
+  },
+  {
+   "file": "result_display15_185826.json",
+   "display_fps": 15.0,
+   "cpu_cores": 10.4,
+   "gpu_p50": 24.0,
+   "events": 111,
+   "fps": {
+    "Camera 1": 12.84,
+    "Camera 2": 12.4
+   },
+   "result_ms_p50": {
+    "Camera 1": 144.8,
+    "Camera 2": 148.8
+   },
+   "result_ms_p95": {
+    "Camera 1": 247.6,
+    "Camera 2": 258.9
+   },
+   "pose_ms_p50": {
+    "Camera 1": 67.8,
+    "Camera 2": 69.1
+   },
+   "items_ms_p50": {
+    "Camera 1": 48.4,
+    "Camera 2": 53.0
+   }
+  },
+  {
+   "file": "result_display25_185129.json",
+   "display_fps": 25.0,
+   "cpu_cores": 10.5,
+   "gpu_p50": 28.0,
+   "events": 127,
+   "fps": {
+    "Camera 1": 12.42,
+    "Camera 2": 12.7
+   },
+   "result_ms_p50": {
+    "Camera 1": 152.4,
+    "Camera 2": 141.9
+   },
+   "result_ms_p95": {
+    "Camera 1": 243.9,
+    "Camera 2": 235.1
+   },
+   "pose_ms_p50": {
+    "Camera 1": 70.7,
+    "Camera 2": 69.1
+   },
+   "items_ms_p50": {
+    "Camera 1": 54.4,
+    "Camera 2": 47.9
+   }
+  },
+  {
+   "file": "result_display25_190153.json",
+   "display_fps": 25.0,
+   "cpu_cores": 10.82,
+   "gpu_p50": 32.0,
+   "events": 119,
+   "fps": {
+    "Camera 1": 13.23,
+    "Camera 2": 13.21
+   },
+   "result_ms_p50": {
+    "Camera 1": 142.3,
+    "Camera 2": 140.8
+   },
+   "result_ms_p95": {
+    "Camera 1": 213.0,
+    "Camera 2": 217.3
+   },
+   "pose_ms_p50": {
+    "Camera 1": 66.8,
+    "Camera 2": 66.4
+   },
+   "items_ms_p50": {
+    "Camera 1": 49.3,
+    "Camera 2": 48.8
+   }
+  }
+ ],
+ "summary": {
+  "25.0": {
+   "runs": 2,
+   "fps_mean": 12.89,
+   "cpu_mean": 10.66,
+   "cpu_runs": [
+    10.5,
+    10.82
+   ],
+   "result_p50": 144.35,
+   "result_p95": 227.32,
+   "pose_p50": 68.25,
+   "items_p50": 50.1
+  },
+  "15.0": {
+   "runs": 2,
+   "fps_mean": 12.69,
+   "cpu_mean": 10.36,
+   "cpu_runs": [
+    10.31,
+    10.4
+   ],
+   "result_p50": 144.47,
+   "result_p95": 243.57,
+   "pose_p50": 68.43,
+   "items_p50": 49.43
+  }
+ }
+}

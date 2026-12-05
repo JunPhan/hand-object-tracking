@@ -447,3 +447,75 @@ Fps phân tích theo số người camera thấy (p50 trên các cửa sổ 5 s,
    - Với V21 (ít người) thì p50 lại giảm (71–87 so với 93–104 ms).
 4. Phép đo này công bằng hơn mục 11.3 và 11.5, vì hai chế độ nhận cùng hình ảnh. Mục 11.3 (+66 %, đo trên
    camera thật) có lẽ đã được lợi thêm từ việc cảnh khác nhau giữa hai lần đo.
+
+## 13. Hạ fps camera từ 22 xuống 15: mô phỏng bằng phát lại (05/12/2026, 18:34–18:48)
+
+### 13.1 Cách đo
+
+Lúc đo, máy không ở mạng lab nên không đổi trực tiếp được fps của camera. Thay vào đó:
+
+- Lấy cặp video đông người `*_20261205_173509.mp4` (22 fps).
+- Nén lại thành hai bản, 22 fps và 15 fps, theo cùng một cách (libx264, crf 18, preset veryfast; ở mỗi mốc
+  1/fps giây lấy khung mới nhất). Nội dung và chất lượng hình của hai bản như nhau.
+- Phát lại qua `tools/overlap_bench.py` ở chế độ gối nhau (mặc định), theo thứ tự 22 → 15 → 15 → 22, mỗi lần
+  178 s.
+- Server có `--camera-fps 15`, tức phân tích tối đa 15 khung/giây mỗi camera.
+
+Số liệu nằm ở `camera_fps_15_vs_22.json`; video và kết quả từng lần chạy ở `back-end/tools/out/fps_test/`.
+
+### 13.2 Kết quả
+
+| Nguồn | fps phân tích (Cam 1 / Cam 2) | CPU server (core) | Ra kết quả p50 / p95 (ms) | Pose p50 (ms) | Theo dõi món p50 (ms) |
+|---|---|---|---|---|---|
+| 22 fps, lần 1 | 13,05 / 12,46 | 10,76 | 140–145 / 222–252 | 66–68 | 47–52 |
+| 15 fps, lần 1 | 11,76 / 11,99 | 10,12 | 153–164 / 273–286 | 70–71 | 52–58 |
+| 15 fps, lần 2 | 13,08 / 13,09 | 10,95 | 134–136 / 236–241 | 65–67 | 48–49 |
+| 22 fps, lần 2 | 13,98 / 13,88 | 10,85 | 130–131 / 200 | 62–63 | 44–45 |
+| **Trung bình 22 fps** | **13,34** | **10,80** | **136 / 219** | 64,7 | 46,9 |
+| **Trung bình 15 fps** | **12,48** | **10,54** | **147 / 259** | 68,2 | 51,5 |
+
+### 13.3 Nhận xét
+
+- **Hạ fps camera xuống 15 không có lợi.**
+  - CPU chỉ giảm khoảng 0,26 core (−2,4 %), nằm trong mức dao động giữa các lần chạy.
+  - fps phân tích lại thấp hơn (12,5 so với 13,3), độ trễ p95 tăng khoảng 40 ms.
+- **Lý do:** việc giải mã H.264 1080p và chỉnh tone cho khung thừa chỉ tốn một phần nhỏ CPU, khoảng 0,3 core
+  cho 2 camera. Trong khi đó, với nguồn 15 fps, mỗi lần phân tích xong vòng xử lý phải chờ khung mới, lâu nhất
+  66 ms. Với nguồn 22 fps thì lâu nhất 45 ms, nên luôn có khung mới hơn sẵn sàng.
+- **Kết luận:** giữ camera ở fps hiện tại (khoảng 22). Gợi ý ở mục 8 ("hạ fps camera để giảm CPU giải mã") đã
+  được kiểm chứng là không đáng làm.
+- **Giới hạn:**
+  - Chỉ chạy 2 lần mỗi mức. Hai lần 15 fps lệch nhau khoảng 1,2 fps, tức mức chênh giữa 22 và 15 nằm trong
+    khoảng dao động.
+  - Đây là phát lại từ file, không phải đổi cài đặt trên camera thật. Camera thật ở 15 fps có thể nén khác đi,
+    ví dụ cách đặt khung I.
+
+## 14. `--display-fps` 25 so với 15: phát lại (05/12/2026, 18:52–19:06)
+
+### 14.1 Cách đo
+
+- Video: cặp đông người `*_20261205_173509.mp4` (22 fps).
+- Chạy bằng `tools/overlap_bench.py`, chế độ gối nhau, thêm tham số server `--display-fps 25` hoặc `15`.
+- Thứ tự chạy: 25 → 15 → 15 → 25, mỗi lần 178 s.
+- Không có trình duyệt nào xem, nên không đo phần gửi khung qua WebSocket và phần trình duyệt giải mã và vẽ hình.
+- Số liệu: `display_fps_15_vs_25.json`. Từng lần chạy: `back-end/tools/out/display_test/`.
+
+### 14.2 Kết quả
+
+| `--display-fps` | fps phân tích mỗi camera | CPU server (core, từng lần) | Ra kết quả p50 / p95 (ms) | Pose p50 (ms) | Theo dõi món p50 (ms) |
+|---|---|---|---|---|---|
+| 25 | 12,89 | 10,66 (10,50; 10,82) | 144 / 227 | 68,3 | 50,1 |
+| 15 | 12,69 | 10,36 (10,31; 10,40) | 144 / 244 | 68,4 | 49,4 |
+
+### 14.3 Nhận xét
+
+- Hạ fps hiển thị xuống 15 tiết kiệm khoảng 0,3 core CPU của server (−2,8 %). Phần tiết kiệm đến từ việc nén
+  JPEG ít hơn: mỗi camera 15 thay vì 25 lần mỗi giây.
+- fps phân tích và độ trễ gần như không đổi; chênh lệch nằm trong mức dao động giữa các lần chạy.
+- Khi chạy thật có người mở trang Monitor thì tiết kiệm được nhiều hơn:
+  - Server gửi ít khung qua WebSocket hơn.
+  - Trình duyệt giải mã và vẽ ít khung hơn. Lần đo 05/12, trình duyệt chạy cùng máy đã chiếm khoảng 3,5 core.
+  - Phép phát lại này không đo được phần đó.
+- Đổi lại, hình trên trang Monitor kém mượt hơn (15 thay vì 25 khung/giây).
+- **Kết luận:** lợi ích cho server nhỏ. Chỉ đáng dùng khi trình duyệt xem Monitor chạy trên cùng máy với server
+  và CPU đang thiếu.
