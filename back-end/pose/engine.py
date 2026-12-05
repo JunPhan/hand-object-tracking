@@ -21,6 +21,50 @@ import numpy as np
 import torch
 
 STALE_TRACK_SECONDS = 3          # forget a person unseen this long
+DUP_IOU = 0.4                    # two person boxes overlapping this much (IoU) ...
+DUP_INSIDE = 0.85                # ... the smaller this much inside the larger: one person boxed twice
+                                 # (whole body, upper body, body + chair). Measured 2026-11-23: one
+                                 # person 0.50-0.65 / 0.89-1.00, two people <= 0.22 IoU. The NMS of the
+                                 # model keeps them (IoU < 0.7); each became a track of its own and
+                                 # one person showed 5-6 boxes and ids (2026-11-25 15:14, Camera 3)
+
+
+def _same_skeleton(ka, kb, h):
+    """Do two detections' keypoints (17, 3) lie on one body: their joints seen
+    in both (conf >= 0.5, at least 3) within a fifth of the box height?
+    Too few joints in common: no evidence against it."""
+    both = (ka[:, 2] >= 0.5) & (kb[:, 2] >= 0.5)
+    if both.sum() < 3:
+        return True
+    d = np.hypot(*(ka[both, :2] - kb[both, :2]).T)
+    return float(np.median(d)) <= 0.2 * h
+
+
+def one_box_per_body(xyxy, conf, kps=None):
+    """Indices of the detections to keep: of boxes that are one body boxed
+    twice (DUP_IOU, DUP_INSIDE, and their joints in the same places when
+    kps (N, 17, 3) is given: someone sitting behind another, boxed inside
+    them, has their head and shoulders elsewhere), the most confident only."""
+    keep = []
+    for i in np.argsort(-conf):
+        a = xyxy[i]
+        aa = max(0.0, (a[2] - a[0]) * (a[3] - a[1]))
+        dup = False
+        for j in keep:
+            b = xyxy[j]
+            ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+            iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+            inter = ix * iy
+            bb = max(0.0, (b[2] - b[0]) * (b[3] - b[1]))
+            if aa <= 0 or bb <= 0:
+                continue
+            if (inter / (aa + bb - inter) >= DUP_IOU and inter / min(aa, bb) >= DUP_INSIDE
+                    and (kps is None or _same_skeleton(kps[i], kps[j], min(a[3] - a[1], b[3] - b[1])))):
+                dup = True
+                break
+        if not dup:
+            keep.append(int(i))
+    return sorted(keep)
 
 cfg = None      # the server's parsed args; set by load()
 models = None   # Models; set by load()
@@ -87,10 +131,16 @@ class Session:
         h, w = img.shape[:2]
         self.frame_wh = (w, h)
         det = res.boxes.cpu().numpy()
+        kps = None
+        if res.keypoints is not None and res.keypoints.conf is not None and len(det) > 1:
+            kps = np.concatenate([res.keypoints.xy.cpu().numpy(), res.keypoints.conf.cpu().numpy()[..., None]], axis=-1)
+        keep = one_box_per_body(det.xyxy, det.conf, kps) if len(det) > 1 else list(range(len(det)))
+        if len(keep) < len(det):
+            det = det[keep]
         tracks = self.tracker.update(det, img)   # also ages tracks on empty frames
         visible = []
         if len(tracks) and res.keypoints is not None:
-            idx = tracks[:, -1].astype(int)
+            idx = np.asarray(keep)[tracks[:, -1].astype(int)]   # back to the model's detection order
             kxy = res.keypoints.xy.cpu().numpy()[idx]
             kconf = (res.keypoints.conf.cpu().numpy()[idx] if res.keypoints.conf is not None
                      else np.ones(kxy.shape[:2]))

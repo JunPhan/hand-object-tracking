@@ -1,0 +1,96 @@
+# What the lab has: the names an item put down can get (tracking/item_names.py, CLIP).
+# One per line: English name for the model | the name people read (Vietnamese).
+# Add, remove or rename freely; a restart of the server reads it again.
+# Lines under [background] are things that are not an item: when the picture of a
+# put-down item looks most like one of them, the item gets no name (colour only).
+
+# tools
+scissors | kéo
+screwdriver | tua vít
+pliers | kìm
+wire cutters | kìm cắt dây
+soldering iron | mỏ hàn
+multimeter | đồng hồ vạn năng
+tape measure | thước dây
+ruler | thước kẻ
+roll of tape | cuộn băng keo
+glue gun | súng bắn keo
+
+# electronics
+Arduino board | bo Arduino
+circuit board | bo mạch
+breadboard | breadboard
+Raspberry Pi | Raspberry Pi
+sensor module | mô-đun cảm biến
+jumper wires | dây cắm
+battery | pin
+USB cable | cáp USB
+power adapter | cục sạc
+power bank | sạc dự phòng
+power strip | ổ cắm kéo dài
+USB flash drive | USB
+external hard drive | ổ cứng ngoài
+remote control | điều khiển từ xa
+
+# computers and phones
+smartphone | điện thoại
+tablet | máy tính bảng
+laptop | laptop
+computer mouse | chuột máy tính
+keyboard | bàn phím
+headphones | tai nghe
+earbuds case | hộp tai nghe
+
+# desk things
+book | sách
+notebook | vở
+pen | bút
+marker pen | bút lông
+sheet of paper | giấy
+cardboard box | hộp giấy
+plastic bag | túi ni lông
+eyeglasses | kính mắt
+keys | chìa khoá
+wallet | ví
+backpack | ba lô
+desk lamp | đèn bàn
+stuffed toy | thú bông
+toy car | xe đồ chơi
+
+# food and drink
+water bottle | chai nước
+thermos flask | bình giữ nhiệt
+cup | cốc
+metal mug | ca inox
+can of soda | lon nước
+plate | đĩa
+spoon | thìa
+packet of biscuits | gói bánh
+fruit | trái cây
+pack of tissues | gói khăn giấy
+
+[background]
+# webcam / camera: CLIP's answer for anything odd (an arm, a blurred crop, a wall
+# corner: 8 of 22 put-downs on 2026-11-27), so it is no item name, it means "not sure"
+webcam | webcam
+camera | camera
+arm | cánh tay
+hand | bàn tay
+person | người
+# worn, not put down: the hand model takes the watch on a wrist resting on the desk
+# for a thing held (2026-11-28 17:3x: items 4814, 4817 "wristwatch", picked and put
+# down where they were)
+wristwatch | đồng hồ đeo tay
+face | khuôn mặt
+t-shirt | áo thun
+desk surface | mặt bàn
+wall | tường
+chair | ghế
+floor | sàn nhà
+shelf | kệ
+# the room around the items: an end box that missed the item lands on these
+plastic chair | ghế nhựa
+pile of clothes | đống quần áo
+blanket | chăn
+bed | giường
+door | cửa

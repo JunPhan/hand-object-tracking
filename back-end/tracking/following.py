@@ -35,6 +35,7 @@ import cv2
 import numpy as np
 
 from pose import engine
+from tracking import knobs
 
 WORK_WIDTH = 640           # the tracker works on frames this wide at most
 
@@ -43,6 +44,7 @@ _reid_pool = None          # one thread runs the ReID model for every camera
 LOOK_MIN_H = 0.12          # a person's box at least this share of the frame height for a look (ReID) ...
 LOOK_MAX_COVER = 0.3       # ... at most this share of it covered by someone else's box ...
 LOOK_EDGE = 4              # ... and not cut by the left / right edge (px): half a person looks like someone else
+LYING_COLOUR_AFTER_S = 0.6  # after a put-down, once where it lies is final (follow settle_s): the hand gone
 ITEM_LOOK_EVERY_S = 0.3    # how often the colours of an item's box are taken (identity.item_similarity)
 CONFIRM_S = 3.0            # an item carried in from another camera must be seen here (Hands23 or its box)
                            # within this long, else it was never there: dropped without a word
@@ -88,6 +90,76 @@ def item_look(img, box):
     return np.concatenate([hs / max(hs.sum(), 1.0), v / max(v.sum(), 1.0)]).astype(np.float32)
 
 
+# The item's main colour as a word (Vietnamese, like the clip descriptions), from
+# CIE Lab: a/b give the hue and how colourful (chroma), L how light. Lab, not
+# item_look's coarse saturation bins: the lab's cameras give washed-out
+# pictures where a mint-green jug is 90 % "unsaturated" pixels, yet its a/b
+# still point clearly to green.
+COLOUR_INNER = 0.6          # only the middle of the box (less of the background and the fingers)
+COLOUR_CHROMA = 8.0         # median chroma below this: black / grey / white (a lavender wall is ~4, a cream
+                            # door ~7, the mint jug 8-14 by day)
+COLOUR_CHROMA_DARK = 18.0    # ... and below this for a dark item (lightness <= COLOUR_DARK_L, rising
+COLOUR_DARK_L = (20.0, 40.0)  # from COLOUR_CHROMA at 40): a camera's blacks carry its cast, a black can
+                              # under a cool white balance is chroma 8-14 blue; a navy shirt is 18+
+COLOUR_SHARE = 0.25        # a hue seen in this share of an item's looks names it, though grey / black
+                            # looks are more: the box slips onto hair, a sleeve, the shadow behind
+PLAIN_COLOURS = ("đen", "xám", "trắng", "cam", "nâu")   # what a slipped box sees: no hue, or skin
+# Upper bound of each hue angle (degrees in OpenCV's a/b plane; measured: red 30-36,
+# orange 55-64, yellow 90-100, green 122-137, teal / cyan / blue / navy 180-302,
+# purple 318, magenta 332, pink 0). Cyan counts as blue: people say "xanh" either way.
+LAB_HUES = ((15, "hồng"), (45, "đỏ"), (80, "cam"), (110, "vàng"), (170, "xanh lá"),
+            (308, "xanh dương"), (325, "tím"), (360, "hồng"))
+
+
+def item_colour(img, box):
+    """The colour of the item in `box` (BGR picture, px) as a word, or None
+    for a box of too few pixels. A guess: the box holds some background too."""
+    got = measure_colour(img, box)
+    return None if got is None else got[0]
+
+
+def measure_colour(img, box):
+    """item_colour's word and the colour it measured (median Lab of the box's
+    middle) as "#rrggbb", to show beside the word -> (word, hex) or None."""
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = (float(v) for v in box)
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    hw, hh = (x2 - x1) * COLOUR_INNER / 2, (y2 - y1) * COLOUR_INNER / 2
+    x1, x2 = max(0, int(cx - hw)), min(w, int(cx + hw))
+    y1, y2 = max(0, int(cy - hh)), min(h, int(cy + hh))
+    if (x2 - x1) * (y2 - y1) < 16:
+        return None
+    lab = cv2.cvtColor(img[y1:y2, x1:x2], cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
+    med = np.median(lab, axis=0)
+    bgr = cv2.cvtColor(np.uint8([[np.clip(med, 0, 255)]]), cv2.COLOR_LAB2BGR)[0, 0]
+    swatch = "#{:02x}{:02x}{:02x}".format(int(bgr[2]), int(bgr[1]), int(bgr[0]))
+    light = float(med[0]) * 100 / 255
+    a, b = float(med[1]) - 128, float(med[2]) - 128
+    lo, hi = COLOUR_DARK_L
+    dark = min(1.0, max(0.0, (hi - light) / (hi - lo)))
+    if np.hypot(a, b) < COLOUR_CHROMA + dark * (COLOUR_CHROMA_DARK - COLOUR_CHROMA):
+        return ("đen" if light < 25 else "trắng" if light > 75 else "xám"), swatch
+    hue = float(np.degrees(np.arctan2(b, a))) % 360
+    name = next(n for top, n in LAB_HUES if hue < top)
+    if name in ("cam", "vàng") and light < 50:
+        return "nâu", swatch    # a dark orange / yellow is brown (cardboard, wood)
+    return name, swatch
+
+
+def main_colour(seen):
+    """{colour word: looks} of one item -> its colour: a hue seen often enough
+    (COLOUR_SHARE) wins over more grey / black / skin looks; else the most seen."""
+    if not seen:
+        return None
+    total = sum(seen.values())
+    hues = {k: v for k, v in seen.items() if k not in PLAIN_COLOURS}
+    if hues:
+        best = max(hues, key=hues.get)
+        if hues[best] >= COLOUR_SHARE * total:
+            return best
+    return max(seen, key=seen.get)
+
+
 def preload_reid():
     """Load and warm up the ReID model (tracking/reid_model, OSNet-AIN) now."""
     from tracking import reid_model
@@ -112,6 +184,16 @@ def load_identities():
         print(f"[identity] {n} people remembered from {identities_file()}")
     except Exception as e:  # noqa: BLE001  a broken file: start afresh, keep it for a look
         print(f"[identity] could not read {identities_file()} ({e}); starting with nobody known")
+    # The file is written every few minutes and at a clean stop: a server killed in
+    # between handed out its last item ids again (2026-11-27 01:47:54: items 4502 and
+    # 4503 of 01:47 given to two other items, one day number for two things). The day
+    # numbers file is written at every new item: go on above every id in it
+    ids = identity.shared()
+    top = day_numbers.highest()
+    if top is not None and top >= ids.next_item:
+        print(f"[identity] item ids go on from {top + 1} (the saved {ids.next_item} was behind)")
+        with ids.lock:
+            ids.next_item = top + 1
 
 
 class DayNumbers:
@@ -142,6 +224,13 @@ class DayNumbers:
             self.nos = {int(k): [int(v), 0.0] for k, v in d["numbers"].items()}
         except (OSError, ValueError, KeyError):
             pass
+
+    def highest(self):
+        """The largest item id numbered (today's file, or this run), or None."""
+        with self.lock:
+            if self.path is None:
+                self._load()
+            return max(self.nos) if self.nos else None
 
     def _save(self):
         if not self.path:
@@ -237,7 +326,8 @@ class SessionItems:
         self.looks = {}                          # tid -> look (ReID vector) back from the model
         self.look_job = None                     # the camera's look being computed (one at a time)
         follow = _tracker.follow.Params(keep_s=getattr(cfg, "item_keep", 120.0),
-                                        path_keep_s=getattr(cfg, "item_path_keep", 3.0), find_async=True)
+                                        path_keep_s=getattr(cfg, "item_path_keep", 3.0),
+                                        find_async=not knobs.SYNC)
         vision = None
         if getattr(cfg, "item_models", True):    # YOLOE + VitTrack (tracking/item_models)
             from tracking import item_models
@@ -246,10 +336,18 @@ class SessionItems:
         from tracking import hand_model
         model = hand_model.shared(cfg.device)
         if model.ready():
-            hands = hand_model.HandsFeed(model)
+            hands = hand_model.HandsFeed(model, sync=knobs.SYNC,
+                                         name=(camera or {}).get("name") or self.cam or "")
         self.tracker = _tracker.ItemTracker(follow_params=follow, vision=vision, hands=hands,
                                             item_ids=self.ids.new_item_id if self.ids else None)
+        if getattr(cfg, "item_names", True):     # what an item put down is (tracking/item_names, CLIP)
+            from tracking import item_names
+            self.tracker.follow.namer = item_names.shared(getattr(cfg, "names_device", "cpu"))
         self.item_looks = {}                     # item id -> (t, look): colours of its box here
+        self.item_colours = {}                   # item id -> {colour word: how often} (item_colour)
+        self.lying_colours = {}                  # item id -> its colour lying where it was put down
+        self.unmoved_picks = {}
+        self.swatches = {}                       # item id -> (colour word, "#rrggbb") of its newest look                  # item id -> its pick event, held back till it moves
         self.positions = None                    # nvr/positions.PositionLog (cameras the server runs)
         if self.cam is not None and getattr(cfg, "log_positions", True):
             from nvr import positions
@@ -273,24 +371,55 @@ class SessionItems:
         events = self.tracker.update(t, small, people, img_full=img)
         if self.ids is not None:
             events = self._across(t, camera["name"] if camera else self.cam, events, gids, small)
+        else:
+            self._take_looks(t, small)
         for ev in events:
-            if ev["type"] in ("pick", "pick?", "placed", "carried_out", "carried_in"):
+            if ev["type"] in ("pick", "pick?", "repick", "placed", "carried_out", "carried_in", "touched", "still"):
                 where = f" at ({ev['point'][0] / sw:.2f}, {ev['point'][1] / sh:.2f})" if "point" in ev else ""
                 how = (f" from {ev['fromCamera']}" if ev.get("fromCamera")
                        else f" in {ev['inCamera']}" if ev.get("inCamera") else "")
                 print(f"[item] {sess.sid}: #{self._gid(ev['trackId'])} item {ev.get('item')} "
                       f"{ev['type']}{how}{where}")
-        out["items"] = self.tracker.follow.snapshot(sw, sh)
+        # an item not on the move yet (follow.move_min: its way has not left where it was taken)
+        # is not shown and gets no number; its pick is told once it moves, dropped if it never does
+        items = self.tracker.follow.snapshot(sw, sh)
+        moving = {it["id"] for it in items if it["moved"]}
+        out["items"] = [it for it in items if it["moved"]]
+        shown = []
+        for ev in events:
+            if ev["type"] in ("pick", "pick?") and ev.get("item") not in moving:
+                self.unmoved_picks[ev.get("item")] = ev
+            elif ev["type"] in ("touched", "still"):
+                self.unmoved_picks.pop(ev.get("item"), None)
+            else:
+                shown.append(ev)
+        for item_id in [i for i in self.unmoved_picks if i in moving]:
+            shown.insert(0, self.unmoved_picks.pop(item_id))
+        live = {it["id"] for it in items}
+        for item_id in [i for i in self.unmoved_picks if i not in live]:
+            del self.unmoved_picks[item_id]      # dropped without a word (retracted, renumbered)
         # this frame's item events, person ids as on every camera (tools/run_cameras writes them)
         out["events"] = [{"t": ev["t"], "type": ev["type"], "item": ev.get("item"), "no": day_no(ev.get("item")),
                           "person": self._gid(ev["trackId"]), "fromCamera": ev.get("fromCamera"),
                           "x": None if "point" not in ev else round(ev["point"][0] / sw, 4),
                           "y": None if "point" not in ev else round(ev["point"][1] / sh, 4)}
-                         for ev in events if ev["type"] in ("pick", "pick?", "placed", "carried_out", "carried_in")]
+                         for ev in shown if ev["type"] in ("pick", "pick?", "placed", "carried_out", "carried_in")]
+        # every pick and put-down, for scoring offline (tools/run_cameras -> score.py): a "repick"
+        # (an item put down a moment ago taken again) is a pick there, though the dashboard and the
+        # notifications only hear of the item's first pick
+        out["eval_events"] = [{"t": ev["t"], "type": ev["type"], "item": ev.get("item"),
+                               "person": self._gid(ev["trackId"]),
+                               "x": None if "point" not in ev else round(ev["point"][0] / sw, 4),
+                               "y": None if "point" not in ev else round(ev["point"][1] / sh, 4)}
+                              for ev in shown if ev["type"] in ("pick", "pick?", "repick", "placed",
+                                                                 "carried_out", "carried_in")]
         if self.positions is not None:
             self._log_positions(t, camera, sw, sh)
-        for it in out["items"]:                  # Món 1, 2, 3... today (day_no)
+        for it in out["items"]:                  # Món 1, 2, 3... today (day_no); its colour, a guess
             it["no"] = day_no(it["id"])
+            it["colour"] = self.lying_colours.get(it["id"]) or main_colour(self.item_colours.get(it["id"]))
+            sw = self.swatches.get(it["id"])     # the newest look: its word and the colour measured
+            it["colourNow"], it["swatch"] = (sw[0], sw[1]) if sw else (None, None)
         if self.ids is not None:                 # the person's id on every camera
             for it in out["items"]:
                 it["trackId"] = self._gid(it["trackId"])
@@ -388,7 +517,45 @@ class SessionItems:
         if _reid_pool is None:
             _reid_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reid")
         reid = self.reid
-        self.look_job = _reid_pool.submit(lambda: dict(zip(tids, reid.embed(crops))))
+        job = lambda: dict(zip(tids, reid.embed(crops)))   # noqa: E731
+        self.look_job = knobs.done(job) if knobs.SYNC else _reid_pool.submit(job)
+
+    def _take_looks(self, t, small):
+        """What each item in hand looks like here (the colours of its box): for
+        matching it across cameras, and its colour name in clips (item_colour)."""
+        for tr in self.tracker.follow.trails:
+            if not tr.active:
+                # Put down: its colour from its picture lying still, whole, once. In the hand
+                # the box slips onto what it passes: 2026-11-27 10:46:13 a steel mug carried
+                # past the mint flask was "xanh lá" (4 of 17 looks; a hue in a quarter of
+                # them wins over grey), lying on the desk every look said "xám"
+                if (tr.state == "placed" and tr.box is not None and tr.item.id not in self.lying_colours
+                        and tr.t_end is not None and tr.name_due is None and not tr.place_unsure
+                        and t - tr.t_end >= LYING_COLOUR_AFTER_S):
+                    got = measure_colour(small, tr.box)
+                    if got is not None:
+                        self.lying_colours[tr.item.id] = got[0]
+                        self.swatches[tr.item.id] = got
+                continue
+            self.lying_colours.pop(tr.item.id, None)      # picked up again: coloured again when put down
+            box = tr.box if tr.box is not None else (tr.held[3] if tr.held is not None and t - tr.held[0] < 0.5
+                                                     else None)
+            last = self.item_looks.get(tr.item.id)
+            if box is None or (last is not None and t - last[0] < ITEM_LOOK_EVERY_S):
+                continue
+            got = measure_colour(small, box)
+            if got is not None:
+                seen = self.item_colours.setdefault(tr.item.id, {})
+                seen[got[0]] = seen.get(got[0], 0) + 1
+                self.swatches[tr.item.id] = got      # this look's word and colour, to check by eye
+            look = item_look(small, box)
+            if look is None:
+                continue
+            if last is not None and len(last[1]) == len(look):
+                look = 0.7 * last[1] + 0.3 * look     # steady: one bad box does not change it
+            self.item_looks[tr.item.id] = (t, look)
+            if self.ids is not None:
+                self.ids.item_look(self.cam, tr.item.id, look)
 
     def _across(self, t, name, events, gids, small):
         """This camera's part in the items' journeys across cameras
@@ -396,6 +563,9 @@ class SessionItems:
         ids, tracker = self.ids, self.tracker
         for old, new in ids.renamed(self.cam).items():      # one item seen by two cameras: one id
             tracker.renumber(old, new)
+            for seen in (self.item_looks, self.item_colours, self.lying_colours, self.swatches):
+                if old in seen:
+                    seen.setdefault(new, seen.pop(old))
         for ev in events:
             kind = ev["type"]
             if kind in ("rejoin", "handover"):       # the item tracker: the same person, a new track id
@@ -405,13 +575,25 @@ class SessionItems:
                 same = ids.picked(self.cam, name, ev["item"], ev["trackId"], it.t_pick if it is not None else t)
                 if same != ev["item"]:               # another camera saw this pick: its id
                     tracker.renumber(ev["item"], same)
+                    for seen in (self.item_looks, self.item_colours, self.lying_colours, self.swatches):
+                        if ev["item"] in seen:
+                            seen.setdefault(same, seen.pop(ev["item"]))
             elif kind == "placed" and not ev.get("inCamera"):
                 ids.ended(self.cam, ev["item"], "placed", t)
+            elif kind == "repick":                   # put down here a moment ago, in hand again
+                ids.reopen(self.cam, ev["item"], t)
             elif kind == "carried_out":
                 ids.ended(self.cam, ev["item"], "gone", t)
+            elif kind == "touched":
+                ids.touched(self.cam, ev["item"], t)
+            elif kind == "still":                    # never on the move here; another camera may see it move
+                ids.still(self.cam, ev["item"], t)
         held = [tr for tr in tracker.follow.trails if tr.active]
         for item_id, state, where in ids.ended_elsewhere(self.cam, [tr.item.id for tr in held]):
-            events += tracker.finish_elsewhere(t, item_id, state, where)
+            if state == "touched":               # another camera saw it was only touched
+                tracker.retract(item_id)
+            else:
+                events += tracker.finish_elsewhere(t, item_id, state, where)
         for item_id, tid, came_from in ids.carry_ins(self.cam, name, t, gids):
             events += tracker.carry_in(t, tid, item_id, came_from)
         active = [tr for tr in tracker.follow.trails if tr.active]
@@ -421,19 +603,10 @@ class SessionItems:
             if it.came_from is not None and it.id not in seen and t - it.t_carry > CONFIRM_S:
                 tracker.retract(it.id)
                 ids.decline(self.cam, it.id, t)
-        for tr in active:                            # what each item looks like here
-            box = tr.box if tr.box is not None else (tr.held[3] if tr.held is not None and t - tr.held[0] < 0.5
-                                                     else None)
-            last = self.item_looks.get(tr.item.id)
-            if box is None or (last is not None and t - last[0] < ITEM_LOOK_EVERY_S):
-                continue
-            look = item_look(small, box)
-            if look is None:
-                continue
-            if last is not None and len(last[1]) == len(look):
-                look = 0.7 * last[1] + 0.3 * look     # steady: one bad box does not change it
-            self.item_looks[tr.item.id] = (t, look)
-            ids.item_look(self.cam, tr.item.id, look)
-        ids.holding(self.cam, t, {tr.item.id: tr.person.tid for tr in tracker.follow.trails if tr.active}, seen)
+        self._take_looks(t, small)
+        p = tracker.follow.p                         # the item itself in sight now (not only the hand)
+        seen_now = {tr.item.id for tr in active if tr.held_recent(t, p.held_s) or tr.box is not None}
+        ids.holding(self.cam, t, {tr.item.id: tr.person.tid for tr in tracker.follow.trails if tr.active},
+                    seen, seen_now)
         ids.tick(t)
         return events

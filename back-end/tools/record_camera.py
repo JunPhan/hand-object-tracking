@@ -116,8 +116,26 @@ def record(cam, out, a, stop):
         while time.time() - t0 < a.seconds and not stop.is_set():
             ok, frame = cap.read()
             if not ok:
-                print(f"{cam.get('name')} stopped sending; keeping what was recorded", file=sys.stderr)
-                break
+                if usb:
+                    print(f"{cam.get('name')} stopped sending; keeping what was recorded", file=sys.stderr)
+                    break
+                # an RTSP camera drops a session now and then (2026-11-30 15:43: the server
+                # started meanwhile, Camera 3 stopped after 43 s of 300): open it again and go
+                # on; the gap stays a gap (each frame is written at the time it was read)
+                print(f"{cam.get('name')} stopped sending at {time.time() - t0:.0f} s; opening it again",
+                      file=sys.stderr)
+                cap.release()
+                cap = None
+                while cap is None and time.time() - t0 < a.seconds and not stop.is_set():
+                    c = open_source(url)
+                    if c.isOpened():
+                        cap = c
+                    else:
+                        c.release()
+                        time.sleep(2)
+                if cap is None:
+                    break
+                continue
             now = time.time()
             if now - t0 < next_t:            # faster than --fps: drop
                 continue
@@ -142,7 +160,8 @@ def record(cam, out, a, stop):
                 container.mux(packet)
             n += 1
     finally:
-        cap.release()
+        if cap is not None:
+            cap.release()
         if container is not None:
             for packet in stream.encode():
                 container.mux(packet)

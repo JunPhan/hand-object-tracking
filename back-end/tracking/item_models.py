@@ -46,6 +46,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from tracking import knobs
 from tracking import palette as pal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -121,7 +122,7 @@ class Vision:
 
     def __init__(self, model_dir=MODEL_DIR, device="cuda:0", params=None):
         self.dir, self.device = os.path.abspath(model_dir), device
-        self.p = params or Params()
+        self.p = knobs.apply(params or Params(), "models")
         self.load_lock = threading.Lock()
         self.det_lock = threading.Lock()
         self.det = None

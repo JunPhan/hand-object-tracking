@@ -38,6 +38,7 @@ import asyncio
 import html
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -56,6 +57,12 @@ def _num(v):
 KIND_VI = {"gone": "món bị mang ra khỏi mọi camera", "after_hours": "lấy đồ ngoài giờ",
            "sensor": "cảm biến kích hoạt", "system": "sự cố hệ thống", "digest": "tóm tắt cuối ngày"}
 API = "https://api.telegram.org/bot{token}/{method}"
+_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
+
+
+def safe(e):
+    """An error's text with the bot token cut out (a failed request prints its URL)."""
+    return _TOKEN_RE.sub("bot<token>", str(e))
 VIDEO_MAX_BYTES = 45 * 1024 * 1024        # Telegram bots may send up to 50 MB
 WATCH_EVERY_S = 30.0
 CHATS_KEPT = 20
@@ -459,7 +466,7 @@ class Notifier:
                     self._check_disk()
                     self._check_digest()
             except Exception as e:  # noqa: BLE001  the watch must go on
-                print(f"[notify] watch: {e}")
+                print(f"[notify] watch: {safe(e)}")
 
     def _check_cameras(self):
         limit = self.settings["offlineMinutes"] * 60
@@ -560,15 +567,15 @@ class Notifier:
                     try:
                         jpeg = await asyncio.to_thread(photo)
                     except Exception as e:  # noqa: BLE001  no picture: the text still goes
-                        print(f"[notify] no picture: {e}")
+                        print(f"[notify] no picture: {safe(e)}")
                 for r in targets:
                     lt = time.localtime()
                     silent = _in_window(lt, r["quietFrom"], r["quietTo"])
                     await asyncio.to_thread(self._deliver, r, text, jpeg if r["images"] else None,
                                             video if r["images"] else None, review, silent)
             except Exception as e:  # noqa: BLE001  one failed message must not stop the rest
-                self.error = str(e)
-                print(f"[notify] not sent: {e}")
+                self.error = safe(e)
+                print(f"[notify] not sent: {safe(e)}")
             finally:
                 self.queue.task_done()
 
@@ -592,7 +599,7 @@ class Notifier:
             self.error = None
         except Exception as e:  # noqa: BLE001
             self.error = f"{r['name']}: {e}"
-            print(f"[notify] to {r['name']}: {e}")
+            print(f"[notify] to {r['name']}: {safe(e)}")
 
     async def test(self, recipient_id=None):
         """Send a test message -> [{name, ok, error}]."""
@@ -611,7 +618,7 @@ class Notifier:
                                         parse_mode="HTML")
                 out.append({"name": r["name"], "ok": True, "error": None})
             except Exception as e:  # noqa: BLE001
-                out.append({"name": r["name"], "ok": False, "error": str(e)})
+                out.append({"name": r["name"], "ok": False, "error": safe(e)})
         return out
 
     def _after_hours(self, lt):
@@ -626,7 +633,7 @@ class Notifier:
             print(f"[notify] Telegram bot @{self.bot.get('username')}")
         except Exception as e:  # noqa: BLE001
             self.error = f"getMe: {e}"
-            print(f"[notify] Telegram: {e}")
+            print(f"[notify] Telegram: {safe(e)}")
         while True:
             try:
                 updates = await asyncio.to_thread(self.tg.call, "getUpdates", offset=offset, timeout=50,

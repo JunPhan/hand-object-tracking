@@ -1,0 +1,109 @@
+{
+ "sequential": {
+  "frames": 11757,
+  "minutes": 10.4,
+  "gpu_util_p50": 33.0,
+  "analysed_fps_all": 9.36,
+  "by_people": {
+   "2": {
+    "frames": 806,
+    "result_ms": 104.6,
+    "pose_ms": 54.6,
+    "engine_ms": 54.8,
+    "items_ms": 24.6
+   },
+   "3": {
+    "frames": 4099,
+    "result_ms": 110.3,
+    "pose_ms": 59.8,
+    "engine_ms": 60.1,
+    "items_ms": 25.7
+   },
+   "4": {
+    "frames": 4560,
+    "result_ms": 119.5,
+    "pose_ms": 58.0,
+    "engine_ms": 58.3,
+    "items_ms": 35.1
+   },
+   "5": {
+    "frames": 1980,
+    "result_ms": 127.4,
+    "pose_ms": 63.5,
+    "engine_ms": 63.8,
+    "items_ms": 35.6
+   },
+   "6": {
+    "frames": 312,
+    "result_ms": 131.5,
+    "pose_ms": 63.8,
+    "engine_ms": 64.2,
+    "items_ms": 39.0
+   }
+  },
+  "fps_by_people": {
+   "2": {
+    "analysed_fps_p50": 10.8,
+    "windows_10s": 8
+   },
+   "3": {
+    "analysed_fps_p50": 10.4,
+    "windows_10s": 42
+   },
+   "4": {
+    "analysed_fps_p50": 9.0,
+    "windows_10s": 51
+   },
+   "5+": {
+    "analysed_fps_p50": 9.1,
+    "windows_10s": 25
+   }
+  }
+ },
+ "overlap": {
+  "frames": 11748,
+  "minutes": 10.2,
+  "gpu_util_p50": 18.0,
+  "analysed_fps_all": 9.63,
+  "by_people": {
+   "3": {
+    "frames": 170,
+    "result_ms": 133.6,
+    "pose_ms": 73.8,
+    "engine_ms": 78.2,
+    "items_ms": 36.7
+   },
+   "4": {
+    "frames": 3460,
+    "result_ms": 134.0,
+    "pose_ms": 68.9,
+    "engine_ms": 71.0,
+    "items_ms": 39.5
+   },
+   "5": {
+    "frames": 5570,
+    "result_ms": 179.4,
+    "pose_ms": 84.5,
+    "engine_ms": 90.4,
+    "items_ms": 57.7
+   },
+   "6": {
+    "frames": 2548,
+    "result_ms": 190.1,
+    "pose_ms": 91.1,
+    "engine_ms": 95.6,
+    "items_ms": 65.3
+   }
+  },
+  "fps_by_people": {
+   "4": {
+    "analysed_fps_p50": 11.3,
+    "windows_10s": 25
+   },
+   "5+": {
+    "analysed_fps_p50": 9.0,
+    "windows_10s": 97
+   }
+  }
+ }
+}

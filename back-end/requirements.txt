@@ -15,3 +15,8 @@ requests==2.34.2
 # the hand model (tracking/hand_model, Hands23): detectron2 is not on PyPI, build it from
 # third_party/detectron2 and put the weights in third_party/ (see tracking/README.md); its code needs parso
 parso==0.8.7
+# item names from the picture of a put-down item (tracking/item_names, CLIP)
+transformers==4.57.1
+# tools only: charts (tools/report_charts.py), pictures (tools/old_configs.py)
+matplotlib==3.10.1
+Pillow==11.1.0

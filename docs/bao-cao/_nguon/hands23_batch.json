@@ -1,0 +1,322 @@
+{
+ "when": "2026-12-05 15:02:25",
+ "settings": {
+  "videos": [
+   "22d050b924bf_20261121_224316.mp4",
+   "652a75df50f5_20261121_224316.mp4"
+  ],
+  "video_w_h_fps": [
+   [
+    1920,
+    1080,
+    14.99
+   ],
+   [
+    1920,
+    1080,
+    14.99
+   ]
+  ],
+  "cameras": [
+   "Camera 1",
+   "Camera 2"
+  ],
+  "analysed_fps_per_camera": 10.0,
+  "replay_s_per_mode": 120.0,
+  "warmup_skipped_s": 5.0,
+  "looks_per_s_per_camera_max": 4.0,
+  "min_size": 480,
+  "batch_wait_ms": 0.0,
+  "fps_skew": 0.08,
+  "max_batch": 1,
+  "fast_resize": false,
+  "fp16": true,
+  "model": "Hands23, Faster R-CNN X101-32x8d FPN (detectron2)",
+  "set": []
+ },
+ "machine": {
+  "gpu": "NVIDIA GeForce RTX 4050 Laptop GPU",
+  "gpu_mem_gib": 6.0,
+  "cpu": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+  "cpu_threads": 16,
+  "os": "Windows-11-10.0.26300-SP0",
+  "python": "3.12.0",
+  "torch": "2.6.0+cu124",
+  "cuda": "12.4",
+  "opencv": "5.0.0"
+ },
+ "gpu_shared_with": [
+  "16456 Code.exe"
+ ],
+ "gpu_shared": true,
+ "same_results": {
+  "frame_pairs": 40,
+  "looks": 80,
+  "same_hand_count": 80,
+  "same_hand_count_side_contact_held": 80,
+  "box_iou": {
+   "min": 0.9994,
+   "mean": 0.9998
+  },
+  "two_frames_one_at_a_time_ms": {
+   "n": 40,
+   "mean": 165.5,
+   "p50": 160.5,
+   "p95": 191.6,
+   "max": 234.3
+  },
+  "two_frames_one_batch_ms": {
+   "n": 40,
+   "mean": 154.7,
+   "p50": 150.5,
+   "p95": 179.5,
+   "max": 185.0
+  }
+ },
+ "replay": {
+  "legacy": {
+   "cameras": {
+    "Camera 1": {
+     "looks_per_s": 3.34,
+     "handed_to_result_ms": {
+      "n": 384,
+      "mean": 98.9,
+      "p50": 89.5,
+      "p95": 155.0,
+      "max": 193.1
+     },
+     "frame_age_at_result_ms": {
+      "n": 384,
+      "mean": 99.0,
+      "p50": 89.5,
+      "p95": 154.4,
+      "max": 192.4
+     },
+     "wait_ms": {
+      "n": 384,
+      "mean": 13.0,
+      "p50": 0.7,
+      "p95": 69.8,
+      "max": 95.8
+     },
+     "frames_handed_per_s": 9.99
+    },
+    "Camera 2": {
+     "looks_per_s": 3.61,
+     "handed_to_result_ms": {
+      "n": 415,
+      "mean": 97.4,
+      "p50": 86.8,
+      "p95": 153.6,
+      "max": 199.9
+     },
+     "frame_age_at_result_ms": {
+      "n": 415,
+      "mean": 97.4,
+      "p50": 86.8,
+      "p95": 154.0,
+      "max": 198.8
+     },
+     "wait_ms": {
+      "n": 415,
+      "mean": 12.9,
+      "p50": 0.6,
+      "p95": 68.7,
+      "max": 94.7
+     },
+     "frames_handed_per_s": 10.79
+    }
+   },
+   "batch_sizes": {
+    "1": 799
+   },
+   "gpu_util_pct": {
+    "n": 116,
+    "mean": 36.5,
+    "p50": 47.0,
+    "p95": 52.5,
+    "max": 68.0
+   },
+   "gpu_mem_mib": {
+    "n": 116,
+    "mean": 1510.7,
+    "p50": 1509.0,
+    "p95": 1518.0,
+    "max": 1524.0
+   },
+   "gpu_ms_per_look": {
+    "n": 799,
+    "mean": 65.9,
+    "p50": 62.1,
+    "p95": 80.3,
+    "max": 131.4
+   },
+   "gpu_busy_share": 0.458,
+   "looks_per_s_all_cameras": 6.95
+  },
+  "batch": {
+   "cameras": {
+    "Camera 1": {
+     "looks_per_s": 3.37,
+     "handed_to_result_ms": {
+      "n": 388,
+      "mean": 96.5,
+      "p50": 89.7,
+      "p95": 140.9,
+      "max": 163.3
+     },
+     "frame_age_at_result_ms": {
+      "n": 388,
+      "mean": 96.4,
+      "p50": 89.7,
+      "p95": 141.5,
+      "max": 163.2
+     },
+     "wait_ms": {
+      "n": 388,
+      "mean": 13.8,
+      "p50": 0.3,
+      "p95": 65.9,
+      "max": 89.7
+     },
+     "frames_handed_per_s": 9.99
+    },
+    "Camera 2": {
+     "looks_per_s": 3.61,
+     "handed_to_result_ms": {
+      "n": 415,
+      "mean": 93.2,
+      "p50": 84.1,
+      "p95": 139.8,
+      "max": 172.0
+     },
+     "frame_age_at_result_ms": {
+      "n": 415,
+      "mean": 93.2,
+      "p50": 84.3,
+      "p95": 140.4,
+      "max": 172.1
+     },
+     "wait_ms": {
+      "n": 415,
+      "mean": 10.7,
+      "p50": 0.3,
+      "p95": 66.2,
+      "max": 97.3
+     },
+     "frames_handed_per_s": 10.79
+    }
+   },
+   "batch_sizes": {
+    "1": 765,
+    "2": 38
+   },
+   "gpu_util_pct": {
+    "n": 116,
+    "mean": 36.6,
+    "p50": 41.0,
+    "p95": 67.2,
+    "max": 74.0
+   },
+   "gpu_mem_mib": {
+    "n": 116,
+    "mean": 1524.7,
+    "p50": 1522.0,
+    "p95": 1537.5,
+    "max": 1549.0
+   },
+   "gpu_ms_per_look": {
+    "n": 784,
+    "mean": 67.2,
+    "p50": 62.8,
+    "p95": 84.9,
+    "max": 142.2
+   },
+   "gpu_busy_share": 0.458,
+   "looks_per_s_all_cameras": 6.98
+  },
+  "serial": {
+   "cameras": {
+    "Camera 1": {
+     "looks_per_s": 3.34,
+     "handed_to_result_ms": {
+      "n": 384,
+      "mean": 93.9,
+      "p50": 87.8,
+      "p95": 140.8,
+      "max": 177.4
+     },
+     "frame_age_at_result_ms": {
+      "n": 384,
+      "mean": 93.9,
+      "p50": 87.6,
+      "p95": 140.8,
+      "max": 177.0
+     },
+     "wait_ms": {
+      "n": 384,
+      "mean": 14.3,
+      "p50": 0.3,
+      "p95": 73.6,
+      "max": 108.3
+     },
+     "frames_handed_per_s": 9.99
+    },
+    "Camera 2": {
+     "looks_per_s": 3.61,
+     "handed_to_result_ms": {
+      "n": 415,
+      "mean": 90.4,
+      "p50": 82.5,
+      "p95": 130.1,
+      "max": 169.5
+     },
+     "frame_age_at_result_ms": {
+      "n": 415,
+      "mean": 90.3,
+      "p50": 82.8,
+      "p95": 129.6,
+      "max": 168.6
+     },
+     "wait_ms": {
+      "n": 415,
+      "mean": 11.8,
+      "p50": 0.3,
+      "p95": 67.2,
+      "max": 102.4
+     },
+     "frames_handed_per_s": 10.79
+    }
+   },
+   "batch_sizes": {
+    "1": 799
+   },
+   "gpu_util_pct": {
+    "n": 116,
+    "mean": 37.1,
+    "p50": 39.0,
+    "p95": 65.0,
+    "max": 73.0
+   },
+   "gpu_mem_mib": {
+    "n": 116,
+    "mean": 1523.6,
+    "p50": 1521.0,
+    "p95": 1537.0,
+    "max": 1549.0
+   },
+   "gpu_ms_per_look": {
+    "n": 799,
+    "mean": 65.2,
+    "p50": 61.6,
+    "p95": 80.2,
+    "max": 107.7
+   },
+   "gpu_busy_share": 0.453,
+   "looks_per_s_all_cameras": 6.95
+  }
+ },
+ "gpu_shared_with_after": [
+  "16456 Code.exe"
+ ]
+}

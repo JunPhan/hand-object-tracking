@@ -43,7 +43,10 @@ Protocol (WebSocket, JSON text + binary)
   Requests carry a "requestId"; the answer is
       {"type":"reply","requestId","ok":true,"data"} | {..."ok":false,"error"}
   in : list_cameras                      -> [camera + status]   (url has no password)
-       save_camera {camera}              -> camera   (new if no id; "***" keeps the password)
+       save_camera {camera}              -> camera   (new if no id; "***" keeps the password;
+                                            camera.tone: picture tone, nvr/tone.py)
+       preview_tone {id, tone|null}      -> null     (show a tone on the running camera, unsaved)
+       auto_tone {id}                    -> {warmth, tint}   (grey-world white balance)
        list_usb                          -> [{index, name, usedBy}]: cameras on this machine,
                                             in usb:N order (only listed, none switched on)
        delete_camera {id}                   clips stay
@@ -52,6 +55,8 @@ Protocol (WebSocket, JSON text + binary)
        get_clip {id}                     -> reply {size, mimeType} followed by ONE binary = the MP4
        review_clip {id, review, reviewedBy}   review: pending | confirmed | false_alarm
        delete_clip {id}
+       delete_clips {ids}                -> {deleted, kept}: many at once (the Clips page's cleanup);
+                                            clips reviewed Correct are kept
        list_sensors                      -> [sensor + topic, status, triggered, latest, history]
        save_sensor {sensor}              -> sensor   (type: door|motion|eas_gate|shelf_weight|
                                             temperature|humidity; feed: sim|external; cameraId: clip on trigger)
@@ -123,7 +128,9 @@ import torch  # noqa: E402
 import websockets  # noqa: E402
 
 from nvr import positions  # noqa: E402
-from nvr.notify import Notifier  # noqa: E402
+from nvr import timing_log  # noqa: E402
+from nvr.notify import Notifier, safe as safe_error  # noqa: E402
+from nvr.tone import auto_balance as tone_auto_balance  # noqa: E402
 from nvr.cameras import CameraWorker, ClipJoiner, StreamSource, describe, display_jpeg, list_usb_cameras  # noqa: E402
 from nvr.sensor_http import SensorHttp  # noqa: E402
 from nvr.sensors import SensorHub, SensorStore  # noqa: E402
@@ -131,6 +138,7 @@ from nvr.store import (STREAM_SCHEMES, USB_PATTERN, CameraStore, ClipStore,  # n
                        json_default, public_camera, unredact)
 from pose import engine  # noqa: E402
 from tracking import following  # noqa: E402
+from tracking import knobs  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(HERE, "model")          # pose + item model weights
@@ -295,7 +303,7 @@ class Hub:
             try:
                 self.notifier.on_broadcast(message)
             except Exception as e:  # noqa: BLE001  a notification must never stop the server
-                print(f"[notify] {e}")
+                print(f"[notify] {safe_error(e)}")
 
     def on_item_events(self, worker, t, events, jpeg, items):
         """A camera's item events of one analysed frame (cameras.CameraWorker):
@@ -308,7 +316,7 @@ class Hub:
             try:
                 self.notifier.on_item_events(worker, t, events, jpeg, items)
             except Exception as e:  # noqa: BLE001
-                print(f"[notify] {e}")
+                print(f"[notify] {safe_error(e)}")
 
     def publish_frame(self, cid, header, jpeg):
         for viewer in self.viewers:
@@ -347,6 +355,20 @@ async def handle_request(hub, viewer, msg):
             raise RequestError(str(e))
         await hub.apply(camera)
         return hub.view(camera)
+    if kind in ("preview_tone", "auto_tone"):
+        # a camera's picture tone (nvr/tone.py): preview_tone shows a tone on the running
+        # camera without saving it (null: back to the saved one); auto_tone suggests the
+        # warmth and tint that make its picture's greys grey
+        worker = hub.workers.get(msg.get("id"))
+        if worker is None:
+            raise RequestError("The camera is not running: turn it on to adjust its picture.")
+        if kind == "preview_tone":
+            worker.source.set_tone(msg.get("tone") if msg.get("tone") is not None else worker.camera.get("tone"))
+            return None
+        got = tone_auto_balance(worker.source.raw)
+        if got is None:
+            raise RequestError("Too little grey or white in the picture to balance it by itself.")
+        return got
     if kind == "delete_camera":
         await hub._stop(msg.get("id"))
         hub.cameras.delete(msg.get("id"))
@@ -397,6 +419,14 @@ async def handle_request(hub, viewer, msg):
         if hub.clips.delete(msg.get("id")):
             hub.broadcast({"type": "clip_deleted", "id": msg.get("id")})
         return None
+    if kind == "delete_clips":
+        ids = msg.get("ids")
+        if not isinstance(ids, list):
+            raise RequestError("Send the ids of the clips to delete.")
+        deleted, kept = hub.clips.delete_many(ids)
+        for cid in deleted:
+            hub.broadcast({"type": "clip_deleted", "id": cid})
+        return {"deleted": deleted, "kept": kept}
     if kind == "get_notify":
         return hub.notifier.view()
     if kind == "save_notify":
@@ -599,6 +629,19 @@ def parse_args(argv=None):
     p.add_argument("--no-cross-camera", dest="cross_camera", action="store_false",
                    help="ids per camera: no ReID (tracking/reid_model), an item carried into another "
                         "camera's picture is not followed there, one clip per camera")
+    p.add_argument("--ablate", default="",
+                   help="experiments: turn these rules off, comma-separated (tracking/knobs.py: "
+                        "vittrack, yoloe, dualbg, handstill, hysteresis, rejoin, ownbody)")
+    p.add_argument("--set", nargs="*", default=[], metavar="SECTION.NAME=VALUE",
+                   help="experiments: change a threshold, e.g. hands.hold_on=0.6 follow.move_min=0.5 "
+                        "item_tracker.REJOIN_S=5 (tracking/knobs.py)")
+    p.add_argument("--sync-models", action="store_true",
+                   help="experiments, offline (tools/run_cameras.py): Hands23, YOLOE, ReID and the item "
+                        "names run inline, so a recording gives the same results every run")
+    p.add_argument("--timing-log", metavar="FILE",
+                   help="one JSON line per analysed frame (frame age, result ready, ms per step) and "
+                        "frames sent / analysed / shown per camera every 5 s (nvr/timing_log.py; "
+                        "tools/latency_report.py sums it up)")
     p.add_argument("--debug-timing", action="store_true",
                    help="every 5 s per camera: fps and the median / max ms of each step "
                         "(engine = pose + tracking, items = item following, jpeg)")
@@ -609,6 +652,10 @@ def parse_args(argv=None):
                    help="frames per second each camera is shown at on the Monitor, up to what it "
                         "sends (its own loop: the picture never waits for the analysis); the ring "
                         "and clips keep --camera-fps of them (memory, file size)")
+    p.add_argument("--no-overlap", dest="overlap", action="store_false",
+                   help="each camera's frame goes through pose and then the item following before the "
+                        "next frame's pose starts (as before 2026-12-05); by default the next frame's pose "
+                        "runs while the item following works on the frame before")
     p.add_argument("--batch-wait-ms", type=float, default=4,
                    help="how long a GPU round waits for other cameras' frames")
     p.add_argument("--clip-seconds", type=float, default=10,
@@ -623,6 +670,10 @@ def parse_args(argv=None):
     p.add_argument("--keep-days", type=int, default=30,
                    help="delete clips older than this (confirmed ones stay); 0 = keep all")
     a = p.parse_args(argv)
+    knobs.configure(a.ablate, a.set, a.sync_models)
+    timing_log.open_log(a.timing_log)
+    if a.timing_log:
+        a.debug_timing = True        # the ms per step inside the item following
 
     a.model_dir = os.path.abspath(a.model_dir)
     a.yolo_weights = a.yolo_weights or os.path.join(a.model_dir, "yolov8n-pose.pt")
@@ -698,7 +749,9 @@ async def main():
     rememberer = asyncio.create_task(remember())
     print(f"listening ws://{a.host}:{a.port}")
     try:
-        async with websockets.serve(make_handler(hub), a.host, a.port, max_size=None):
+        # compression=None: no permessage-deflate. Nearly everything sent is JPEG (already
+        # compressed): deflating it cost ~7 % of the server's CPU (py-spy, 2026-12-05) for nothing
+        async with websockets.serve(make_handler(hub), a.host, a.port, max_size=None, compression=None):
             await asyncio.Future()
     finally:
         keeper.cancel()

@@ -49,6 +49,8 @@ import cv2
 import numpy as np
 
 from nvr.store import USB_PATTERN, encode_credentials, public_clip, redact
+from nvr import timing_log
+from nvr.tone import Tone
 from pose import engine
 from tracking import following
 
@@ -67,7 +69,8 @@ RING_KEEP_S = 10.0               # pre-roll on hand: sensor clips, and an item c
 QUIET_S = 4.0                    # a clip ends once nothing has happened in it for this long ...
 CLIP_TAIL_S = 1.0                # ... and keeps this much after the last thing that did
 ITEM_PREROLL_S = 1.0             # an item clip starts this long before the item was picked up
-ITEM_TAIL_S = 2.0                # ... and runs this long after it was put down
+ITEM_TAIL_S = 3.5                # ... and runs this long after it was put down (past follow's
+                                 # settle_s: the clip ends on where it lies, final)
 ITEM_STATE_VI = {"placed": "đặt lại", "gone": "mang ra khỏi hình"}
 JOIN_TICK_S = 1.0                # how often parked clips are checked
 SWITCH_HOLD_S = 0.7              # a journey clip stays on a camera that lost sight of the item this briefly
@@ -118,11 +121,13 @@ class StreamSource:
     demo's cap.read() loop, without the backlog a slower consumer would build.
     Reconnects by itself when the camera drops."""
 
-    def __init__(self, url):
+    def __init__(self, url, tone=None):
         self.url = encode_credentials(url)   # a test connection's address comes as typed
         self.running = True
         self.cond = threading.Condition()
         self.frame, self.t, self.seq = None, 0.0, 0
+        self.raw = None                      # the newest frame as the camera sent it (auto_tone)
+        self.tone = Tone(tone)               # the camera's picture tone (nvr/tone.py), set by hand
         self.error = None
         threading.Thread(target=self._run, daemon=True, name="camera-reader").start()
 
@@ -153,8 +158,9 @@ class StreamSource:
                 if not got_frame:
                     got_frame = True
                     self._set_error(None)
+                shown = self.tone.apply(frame)   # Monitor, clips and analysis: one picture
                 with self.cond:
-                    self.frame, self.t = frame, time.time()
+                    self.raw, self.frame, self.t = frame, shown, time.time()
                     self.seq += 1
                     self.cond.notify_all()
             cap.release()
@@ -168,6 +174,9 @@ class StreamSource:
     def _wait(self, seconds):
         with self.cond:
             self.cond.wait_for(lambda: not self.running, seconds)
+
+    def set_tone(self, tone):
+        self.tone = Tone(tone)
 
     def next(self, seen_seq, timeout):
         """Newest frame after seen_seq (blocking; run off-loop)."""
@@ -364,6 +373,11 @@ class Rate:
         return False
 
 
+def _stamp_done(fut):
+    """A pose Future's done-callback: when it came back (perf time), for the timing log."""
+    fut.t_done = time.perf_counter()
+
+
 class CameraWorker:
     """One camera, two loops on its frames:
         _show()  every frame the camera sends (up to --display-fps; the ring and
@@ -380,7 +394,7 @@ class CameraWorker:
         self.camera = camera
         self.id = camera["id"]
         self.session = engine.Session(f"cam-{self.id}")
-        self.source = StreamSource(camera["url"])
+        self.source = StreamSource(camera["url"], camera.get("tone"))
         self.ring = deque()              # (t, jpeg, followed items), the last few seconds
         self.clip = None                 # the clip being recorded
         self.last_clip_end = 0.0
@@ -392,6 +406,7 @@ class CameraWorker:
         self.latest = {"t": 0.0, "boxes": [], "items": []}   # the newest analysis
         self.analysed_at = 0.0           # time.time() the last frame came out of the analysis
         self.shown_at = 0.0              # time.time() the last frame went on screen
+        self.rates = timing_log.Rates(self.camera.get("name", "?"))   # --timing-log
         self._error_logged_at = 0.0
         self.tasks = {}
         for loop in ("run", "_show"):
@@ -406,6 +421,7 @@ class CameraWorker:
     # ------------------------------------------------------------ control
     def rename(self, camera):
         self.camera = camera
+        self.source.set_tone(camera.get("tone"))   # the saved tone (ends a preview too)
 
     async def stop(self):
         self.source.stop()
@@ -484,11 +500,13 @@ class CameraWorker:
                 if self.clip and self.clip["frames"] and time.time() - self.clip["frames"][-1][0] > QUIET_S:
                     self._finish_clip()  # the camera went quiet mid-clip
                 continue
+            self.rates.add("sent", seq - seen if seen else 1)
             seen = seq
             if not shown.take(t):
                 continue
             jpeg = await asyncio.to_thread(display_jpeg, frame)
             self.shown_at = time.time()
+            self.rates.add("shown")
             h, w = frame.shape[:2]
             if self.status["state"] != "live" or self.status["width"] != w:
                 self._set_status(state="live", error=None, width=w, height=h)
@@ -517,37 +535,66 @@ class CameraWorker:
 
     # ------------------------------------------------------------ the analysis
     async def run(self):
+        """The analysis loop. Overlapped (the default, --no-overlap: off): a frame's
+        pose runs while the frame before goes through the item following, so a frame
+        is done every max(pose, items) ms instead of every pose + items ms; the item
+        following still takes the frames one at a time, in order. At most one pose
+        in flight per camera (the engine would drop an older one for a newer)."""
         seen = 0
         rate = Rate(engine.cfg.camera_fps)
-        timing = defaultdict(list)       # --debug-timing: ms per step since the last report
-        timing_from = time.time()
-        while True:
-            seq, frame, t, _ = await asyncio.to_thread(self.source.next, seen, 1.0)
-            if seq == seen or frame is None:
-                continue                 # _show() reports a silent camera
-            seen = seq
-            if not rate.take(t):
-                continue
-            try:
-                await self._analyse(frame, t, time.time(), timing)
-            except Exception as e:  # noqa: BLE001  one bad frame must not end the camera
-                self._set_status(error=f"Analysing the picture failed: {e}")
-                if time.time() - self._error_logged_at >= ERROR_LOG_EVERY_S:
-                    self._error_logged_at = time.time()
-                    print(f"[camera] {self.camera['name']}: analysis failed (frame skipped; "
-                          f"repeats are printed every {ERROR_LOG_EVERY_S:.0f} s)")
-                    traceback.print_exception(e)
-            if timing.get("engine") and time.time() - timing_from >= 5.0:
-                n, span = len(timing["engine"]), time.time() - timing_from
-                print(f"[timing] {self.session.sid} {frame.shape[1]}x{frame.shape[0]}: {n / span:.1f} fps; ms "
-                      + ", ".join(f"{k} {np.median(v):.0f} (max {np.max(v):.0f})" for k, v in timing.items()))
-                timing.clear()
-                timing_from = time.time()
+        overlap = getattr(engine.cfg, "overlap", True)
+        self._timing = defaultdict(list)  # --debug-timing: ms per step since the last report
+        self._timing_from = time.time()
+        pose = None                      # the pose in flight (concurrent Future)
+        rest = None                      # the frame before, in the item following (asyncio Task)
+        try:
+            while True:
+                if pose is not None:     # its pose done (or dropped) before the next frame's starts
+                    await asyncio.wait([asyncio.wrap_future(pose)])
+                seq, frame, t, _ = await asyncio.to_thread(self.source.next, seen, 1.0)
+                if seq == seen or frame is None:
+                    continue             # _show() reports a silent camera
+                seen = seq
+                if not rate.take(t):
+                    continue
+                now, t_a = time.time(), time.perf_counter()
+                pose = engine.engine.submit(self.session, t, frame)
+                pose.add_done_callback(_stamp_done)
+                if not overlap:
+                    await self._guarded(frame, t, now, t_a, pose)
+                    continue
+                if rest is not None:     # the item following, in order: the frame before first
+                    await rest
+                rest = asyncio.create_task(self._guarded(frame, t, now, t_a, pose))
+        finally:
+            if rest is not None and not rest.done():
+                rest.cancel()
 
-    async def _analyse(self, frame, t, now, timing):
-        """One frame through the models: people, items, item events, clip decisions."""
-        t_a = time.perf_counter()
-        out = await asyncio.wrap_future(engine.engine.submit(self.session, t, frame))
+    async def _guarded(self, frame, t, now, t_a, pose):
+        timing = self._timing
+        try:
+            await self._analyse(frame, t, now, timing, t_a, pose)
+        except Exception as e:  # noqa: BLE001  one bad frame must not end the camera
+            self._set_status(error=f"Analysing the picture failed: {e}")
+            if time.time() - self._error_logged_at >= ERROR_LOG_EVERY_S:
+                self._error_logged_at = time.time()
+                print(f"[camera] {self.camera['name']}: analysis failed (frame skipped; "
+                      f"repeats are printed every {ERROR_LOG_EVERY_S:.0f} s)")
+                traceback.print_exception(e)
+        if timing.get("engine") and time.time() - self._timing_from >= 5.0:
+            n, span = len(timing["engine"]), time.time() - self._timing_from
+            print(f"[timing] {self.session.sid} {frame.shape[1]}x{frame.shape[0]}: {n / span:.1f} fps; ms "
+                  + ", ".join(f"{k} {np.median(v):.0f} (max {np.max(v):.0f})" for k, v in timing.items()))
+            timing.clear()
+            self._timing_from = time.time()
+
+    async def _analyse(self, frame, t, now, timing, t_a=None, pose=None):
+        """One frame through the models: people, items, item events, clip decisions.
+        pose: its pose already started (engine.submit at perf time t_a), or None."""
+        if pose is None:
+            t_a, pose = time.perf_counter(), engine.engine.submit(self.session, t, frame)
+            pose.add_done_callback(_stamp_done)
+        out = await asyncio.wrap_future(pose)
         if out is None:
             return
         t_b = time.perf_counter()
@@ -566,6 +613,19 @@ class CameraWorker:
                 timing["  " + k].append(v)
         self.latest = {"t": t, "boxes": out["boxes"], "items": items}
         self.analysed_at = time.time()
+        if timing_log.enabled():
+            self.rates.add("analysed")
+            timing_log.write({"kind": "frame", "camera": self.camera.get("name", "?"), "t": round(t, 3),
+                              "overlap": getattr(engine.cfg, "overlap", True),
+                              "age_ms": round((now - t) * 1000, 1),
+                              "result_ms": round((self.analysed_at - t) * 1000, 1),
+                              "engine_ms": round((t_b - t_a) * 1000, 1), "items_ms": round((t_c - t_b) * 1000, 1),
+                              # engine_ms = pose_ms (submitted -> pose done) + the wait for the item
+                              # following to finish the frame before (overlapped only)
+                              "pose_ms": round((getattr(pose, "t_done", t_b) - t_a) * 1000, 1),
+                              "steps": {k: round(v, 1) for k, v in out.get("timing", {}).items()},
+                              "events": [{"type": e.get("type"), "lag_s": round(t - e["t"], 2)}
+                                         for e in out.get("events") or [] if e.get("t") is not None]})
         if self.status["state"] == "live" and self.status["error"]:
             self._set_status(error=None)  # analysing again / caught up
         self._count_fps(t)
@@ -664,7 +724,7 @@ class CameraWorker:
             items.append({"id": it["id"], "no": it.get("no"), "trackId": it["trackId"], "state": it["state"],
                           "certain": it["certain"], "pickOffsetMs": pick_ms, "endOffsetMs": end_ms,
                           "path": it["path"], "end": it["end"], "from": it.get("from"),
-                          "endedIn": it.get("endedIn")})
+                          "endedIn": it.get("endedIn"), "name": it.get("name"), "colour": it.get("colour")})
         if items:
             description = _describe(items)
         meta = {"id": cid, "cameraId": self.id,
@@ -681,14 +741,18 @@ class CameraWorker:
 
 
 def _describe(items, where=None):
-    """Clip items -> "Món 1 (người #4): lấy lúc 0:01, đặt lại lúc 0:07; ..."."""
+    """Clip items -> "Món 1 (người #4, bottle xanh lá): lấy lúc 0:01, đặt lại lúc 0:07; ..."
+    (name and colour: the models' guesses, when they had one)."""
     said = []
     for it in items:
         how = (f"{ITEM_STATE_VI.get(it['state'], it['state'])} lúc {mmss(it['endOffsetMs'])}"
                if it["endOffsetMs"] is not None else "vẫn đang cầm khi clip kết thúc")
         who = f"#{it['trackId']}" if it["trackId"] is not None else "chưa rõ"
+        looks = " ".join(x for x in (it.get("name"), it.get("colour")) if x)   # model guesses
+        looks = f", {looks}" if looks else ""
         place = f" ({where(it)})" if where else ""
-        said.append(f"Món {it.get('no') or it['id']} (người {who}): lấy lúc {mmss(it['pickOffsetMs'])}, {how}{place}")
+        said.append(f"Món {it.get('no') or it['id']} (người {who}{looks}): "
+                    f"lấy lúc {mmss(it['pickOffsetMs'])}, {how}{place}")
     return "; ".join(said)
 
 
@@ -898,7 +962,8 @@ class ClipJoiner:
                           "pickOffsetMs": offset(a["pickT"]),
                           "endOffsetMs": None if b["endT"] is None else min(duration_ms, offset(b["endT"])),
                           "path": b["path"], "end": b["end"], "cameraId": w1.id,
-                          "pickCameraId": w0.id})
+                          "pickCameraId": w0.id,
+                          "name": b.get("name") or a.get("name"), "colour": b.get("colour") or a.get("colour")})
         names = {w.id: w.camera["name"] for w, _ in parts}
         shown = []                       # the cameras in the order shown, a camera shown again listed again
         for r in runs:

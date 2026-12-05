@@ -18,6 +18,7 @@ import threading
 import time
 import uuid
 from urllib.parse import quote
+from nvr.tone import clean_tone
 
 STREAM_SCHEMES = ("rtsp://", "rtsps://", "http://", "https://")  # http(s): MJPEG cameras
 USB_PATTERN = re.compile(r"^usb:(\d)$")
@@ -147,6 +148,9 @@ class CameraStore:
                 "note": str(incoming.get("note") or "").strip(),
                 "createdAt": old["createdAt"] if old else int(time.time() * 1000),
             }
+            tone = clean_tone(incoming.get("tone"))   # the picture's tone, set by hand (nvr/tone.py)
+            if tone:
+                camera["tone"] = tone
             self.cameras = [camera if c is old else c for c in self.cameras] if old else [*self.cameras, camera]
             _write_json(self.path, self.cameras)
             return dict(camera)
@@ -225,6 +229,25 @@ class ClipStore:
         except FileNotFoundError:
             pass
         return True
+
+    def delete_many(self, ids):
+        """Delete these clips with one write of clips.json, except the ones
+        reviewed Correct (kept: they are what the review is for).
+        -> (deleted ids, kept ids); ids that no longer exist are in neither."""
+        wanted = {str(i) for i in ids or []}
+        with self.lock:
+            gone = [c for c in self.clips if c["id"] in wanted and c["review"] != "confirmed"]
+            kept = [c["id"] for c in self.clips if c["id"] in wanted and c["review"] == "confirmed"]
+            if gone:
+                drop = {id(c) for c in gone}
+                self.clips = [c for c in self.clips if id(c) not in drop]
+                _write_json(self.path, self.clips)
+        for clip in gone:
+            try:
+                os.remove(self.file_path(clip))
+            except FileNotFoundError:
+                pass
+        return [c["id"] for c in gone], kept
 
     def expire(self, keep_days):
         """Drop clips older than keep_days, except confirmed thefts -> ids removed."""

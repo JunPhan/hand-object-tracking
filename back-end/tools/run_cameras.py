@@ -198,7 +198,7 @@ async def run(a, videos, names):
             jpeg = cams.display_jpeg(frame)
             w._feed(t, jpeg, out.get("items") or [])      # offline: every frame is analysed
             w._track_clip(t, out.get("items") or [])
-            events += [{**ev, "camera": w.camera["name"]} for ev in out.get("events") or ()]
+            events += [{**ev, "camera": w.camera["name"]} for ev in out.get("eval_events", out.get("events")) or ()]
             who = sorted(f"#{b['trackId']}" if b["trackId"] is not None else "#?" for b in out["boxes"])
             if seen.get(w.id) != who:
                 seen[w.id] = who
@@ -215,6 +215,7 @@ async def run(a, videos, names):
             w._finish_clip()
     await hub.joiner.flush()
     ids = identity.shared()
+    os.makedirs(out_dir, exist_ok=True)          # no clip made (a short or quiet video): not there yet
     with open(os.path.join(out_dir, "events.csv"), "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(["time_s", "camera", "type", "item", "person", "x", "y"])

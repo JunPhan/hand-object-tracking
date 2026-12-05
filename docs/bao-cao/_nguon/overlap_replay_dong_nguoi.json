@@ -1,0 +1,504 @@
+{
+ "when": "2026-12-05 17:51:03",
+ "settings": {
+  "videos": [
+   "22d050b924bf_20261205_173509.mp4",
+   "652a75df50f5_20261205_173509.mp4"
+  ],
+  "names": [
+   "Camera 1",
+   "Camera 2"
+  ],
+  "seconds_per_run": 178.5,
+  "rounds": 2,
+  "order": [
+   "sequential_1",
+   "overlap_1",
+   "overlap_2",
+   "sequential_2"
+  ],
+  "camera_fps": 15,
+  "display_fps": 25,
+  "server_options": [],
+  "tones": {
+   "22d050b924bf": {
+    "brightness": 0,
+    "contrast": 0,
+    "saturation": 0,
+    "warmth": 2,
+    "tint": 0
+   },
+   "652a75df50f5": {
+    "brightness": -20,
+    "contrast": 0,
+    "saturation": 0,
+    "warmth": 1,
+    "tint": 1
+   }
+  },
+  "truth": null,
+  "warmup_skipped_s": 10.0
+ },
+ "machine": {
+  "gpu": "NVIDIA GeForce RTX 4050 Laptop GPU",
+  "cpu": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+  "cpu_threads": 16,
+  "os": "Windows-11-10.0.26300-SP0",
+  "torch": "2.6.0+cu124"
+ },
+ "server_running_meanwhile": false,
+ "summary": {
+  "overlap": {
+   "rounds": 2,
+   "analysed_fps_per_camera": {
+    "Camera 1": 12.52,
+    "Camera 2": 12.27
+   },
+   "result_ms_p50": {
+    "Camera 1": 147.7,
+    "Camera 2": 148.3
+   },
+   "cpu_cores": 10.81,
+   "gpu_util_p50": 28.5,
+   "events": [
+    118,
+    124
+   ]
+  },
+  "sequential": {
+   "rounds": 2,
+   "analysed_fps_per_camera": {
+    "Camera 1": 8.56,
+    "Camera 2": 8.58
+   },
+   "result_ms_p50": {
+    "Camera 1": 131.9,
+    "Camera 2": 131.1
+   },
+   "cpu_cores": 10.73,
+   "gpu_util_p50": 29.2,
+   "events": [
+    118,
+    116
+   ]
+  }
+ },
+ "runs": [
+  {
+   "mode": "sequential",
+   "round": 1,
+   "seconds": 178.7,
+   "cpu_cores": 10.58,
+   "gpu_util_pct": {
+    "n": 178,
+    "p50": 27.5,
+    "p95": 52.2,
+    "mean": 29.2
+   },
+   "cameras": {
+    "Camera 1": {
+     "analysed_fps": 8.06,
+     "result_ms": {
+      "n": 1359,
+      "p50": 136.5,
+      "p95": 230.3,
+      "mean": 146.9
+     },
+     "pose_ms": {
+      "n": 1359,
+      "p50": 60.1,
+      "p95": 101.6,
+      "mean": 65.5
+     },
+     "items_ms": {
+      "n": 1359,
+      "p50": 49.3,
+      "p95": 113.3,
+      "mean": 56.7
+     }
+    },
+    "Camera 2": {
+     "analysed_fps": 8.22,
+     "result_ms": {
+      "n": 1386,
+      "p50": 136.1,
+      "p95": 212.2,
+      "mean": 143.0
+     },
+     "pose_ms": {
+      "n": 1386,
+      "p50": 60.4,
+      "p95": 107.9,
+      "mean": 66.0
+     },
+     "items_ms": {
+      "n": 1386,
+      "p50": 49.0,
+      "p95": 95.7,
+      "mean": 53.9
+     }
+    }
+   },
+   "by_people": {
+    "1": {
+     "frames": 26,
+     "result_ms": 148.1,
+     "pose_ms": 70.2,
+     "items_ms": 47.1
+    },
+    "2": {
+     "frames": 1570,
+     "result_ms": 132.3,
+     "pose_ms": 60.0,
+     "items_ms": 46.5
+    },
+    "3": {
+     "frames": 894,
+     "result_ms": 146.3,
+     "pose_ms": 62.7,
+     "items_ms": 54.9
+    },
+    "4": {
+     "frames": 225,
+     "result_ms": 130.1,
+     "pose_ms": 56.2,
+     "items_ms": 46.1
+    },
+    "5": {
+     "frames": 30,
+     "result_ms": 125.9,
+     "pose_ms": 46.0,
+     "items_ms": 48.5
+    }
+   },
+   "events": 118,
+   "fps_by_people": {
+    "2": {
+     "fps_p50": 8.4,
+     "windows_5s": 41
+    },
+    "3": {
+     "fps_p50": 7.2,
+     "windows_5s": 21
+    },
+    "4": {
+     "fps_p50": 9.4,
+     "windows_5s": 6
+    }
+   },
+   "score": null
+  },
+  {
+   "mode": "overlap",
+   "round": 1,
+   "seconds": 178.7,
+   "cpu_cores": 10.71,
+   "gpu_util_pct": {
+    "n": 186,
+    "p50": 29.0,
+    "p95": 53.0,
+    "mean": 28.3
+   },
+   "cameras": {
+    "Camera 1": {
+     "analysed_fps": 12.95,
+     "result_ms": {
+      "n": 2185,
+      "p50": 147.0,
+      "p95": 239.7,
+      "mean": 154.7
+     },
+     "pose_ms": {
+      "n": 2185,
+      "p50": 65.0,
+      "p95": 117.2,
+      "mean": 72.9
+     },
+     "items_ms": {
+      "n": 2185,
+      "p50": 53.1,
+      "p95": 91.1,
+      "mean": 55.9
+     }
+    },
+    "Camera 2": {
+     "analysed_fps": 12.78,
+     "result_ms": {
+      "n": 2156,
+      "p50": 147.2,
+      "p95": 246.7,
+      "mean": 157.5
+     },
+     "pose_ms": {
+      "n": 2156,
+      "p50": 65.5,
+      "p95": 118.4,
+      "mean": 73.7
+     },
+     "items_ms": {
+      "n": 2156,
+      "p50": 54.0,
+      "p95": 102.4,
+      "mean": 58.8
+     }
+    }
+   },
+   "by_people": {
+    "1": {
+     "frames": 45,
+     "result_ms": 105.6,
+     "pose_ms": 54.9,
+     "items_ms": 29.4
+    },
+    "2": {
+     "frames": 2440,
+     "result_ms": 145.3,
+     "pose_ms": 64.0,
+     "items_ms": 52.2
+    },
+    "3": {
+     "frames": 1506,
+     "result_ms": 146.7,
+     "pose_ms": 65.8,
+     "items_ms": 53.6
+    },
+    "4": {
+     "frames": 315,
+     "result_ms": 164.3,
+     "pose_ms": 70.0,
+     "items_ms": 65.1
+    },
+    "5": {
+     "frames": 35,
+     "result_ms": 195.4,
+     "pose_ms": 80.5,
+     "items_ms": 76.3
+    }
+   },
+   "events": 118,
+   "fps_by_people": {
+    "2": {
+     "fps_p50": 13.1,
+     "windows_5s": 42
+    },
+    "3": {
+     "fps_p50": 12.2,
+     "windows_5s": 20
+    },
+    "4": {
+     "fps_p50": 12.7,
+     "windows_5s": 6
+    }
+   },
+   "score": null
+  },
+  {
+   "mode": "overlap",
+   "round": 2,
+   "seconds": 178.8,
+   "cpu_cores": 10.91,
+   "gpu_util_pct": {
+    "n": 174,
+    "p50": 28.0,
+    "p95": 53.0,
+    "mean": 29.8
+   },
+   "cameras": {
+    "Camera 1": {
+     "analysed_fps": 12.09,
+     "result_ms": {
+      "n": 2040,
+      "p50": 148.4,
+      "p95": 252.5,
+      "mean": 159.7
+     },
+     "pose_ms": {
+      "n": 2040,
+      "p50": 69.5,
+      "p95": 127.7,
+      "mean": 78.3
+     },
+     "items_ms": {
+      "n": 2040,
+      "p50": 50.9,
+      "p95": 95.2,
+      "mean": 56.4
+     }
+    },
+    "Camera 2": {
+     "analysed_fps": 11.77,
+     "result_ms": {
+      "n": 1987,
+      "p50": 149.4,
+      "p95": 276.9,
+      "mean": 164.2
+     },
+     "pose_ms": {
+      "n": 1987,
+      "p50": 69.9,
+      "p95": 138.5,
+      "mean": 79.6
+     },
+     "items_ms": {
+      "n": 1987,
+      "p50": 53.0,
+      "p95": 105.5,
+      "mean": 59.0
+     }
+    }
+   },
+   "by_people": {
+    "1": {
+     "frames": 20,
+     "result_ms": 179.5,
+     "pose_ms": 97.3,
+     "items_ms": 66.9
+    },
+    "2": {
+     "frames": 2204,
+     "result_ms": 148.2,
+     "pose_ms": 71.7,
+     "items_ms": 50.9
+    },
+    "3": {
+     "frames": 1390,
+     "result_ms": 151.3,
+     "pose_ms": 68.2,
+     "items_ms": 54.8
+    },
+    "4": {
+     "frames": 367,
+     "result_ms": 146.7,
+     "pose_ms": 68.0,
+     "items_ms": 50.7
+    },
+    "5": {
+     "frames": 46,
+     "result_ms": 135.6,
+     "pose_ms": 65.2,
+     "items_ms": 43.4
+    }
+   },
+   "events": 124,
+   "fps_by_people": {
+    "2": {
+     "fps_p50": 12.4,
+     "windows_5s": 42
+    },
+    "3": {
+     "fps_p50": 12.2,
+     "windows_5s": 20
+    },
+    "4": {
+     "fps_p50": 12.7,
+     "windows_5s": 6
+    }
+   },
+   "score": null
+  },
+  {
+   "mode": "sequential",
+   "round": 2,
+   "seconds": 178.6,
+   "cpu_cores": 10.89,
+   "gpu_util_pct": {
+    "n": 177,
+    "p50": 31.0,
+    "p95": 55.2,
+    "mean": 31.5
+   },
+   "cameras": {
+    "Camera 1": {
+     "analysed_fps": 9.06,
+     "result_ms": {
+      "n": 1528,
+      "p50": 127.3,
+      "p95": 198.8,
+      "mean": 133.9
+     },
+     "pose_ms": {
+      "n": 1528,
+      "p50": 55.6,
+      "p95": 99.8,
+      "mean": 60.2
+     },
+     "items_ms": {
+      "n": 1528,
+      "p50": 45.0,
+      "p95": 76.4,
+      "mean": 48.5
+     }
+    },
+    "Camera 2": {
+     "analysed_fps": 8.94,
+     "result_ms": {
+      "n": 1508,
+      "p50": 126.0,
+      "p95": 200.1,
+      "mean": 132.8
+     },
+     "pose_ms": {
+      "n": 1508,
+      "p50": 47.8,
+      "p95": 92.9,
+      "mean": 54.0
+     },
+     "items_ms": {
+      "n": 1508,
+      "p50": 52.6,
+      "p95": 85.7,
+      "mean": 56.2
+     }
+    }
+   },
+   "by_people": {
+    "1": {
+     "frames": 16,
+     "result_ms": 213.6,
+     "pose_ms": 147.9,
+     "items_ms": 53.2
+    },
+    "2": {
+     "frames": 1707,
+     "result_ms": 125.0,
+     "pose_ms": 51.4,
+     "items_ms": 49.0
+    },
+    "3": {
+     "frames": 1035,
+     "result_ms": 128.5,
+     "pose_ms": 52.7,
+     "items_ms": 49.9
+    },
+    "4": {
+     "frames": 253,
+     "result_ms": 130.2,
+     "pose_ms": 50.0,
+     "items_ms": 55.8
+    },
+    "5": {
+     "frames": 25,
+     "result_ms": 143.9,
+     "pose_ms": 48.5,
+     "items_ms": 62.1
+    }
+   },
+   "events": 116,
+   "fps_by_people": {
+    "2": {
+     "fps_p50": 9.2,
+     "windows_5s": 41
+    },
+    "3": {
+     "fps_p50": 8.6,
+     "windows_5s": 21
+    },
+    "4": {
+     "fps_p50": 9.4,
+     "windows_5s": 6
+    }
+   },
+   "score": null
+  }
+ ]
+}
