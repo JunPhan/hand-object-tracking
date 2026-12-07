@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { Badge } from '../../components/ui/Badge';
@@ -96,6 +96,90 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|SELECT|TEXTAREA|VIDEO)$/.test(target.tagName));
 }
 
+const ROW_GUESS_PX = 33; // a row's height until the first one drawn is measured
+const OVERSCAN = 20; // rows drawn above and below the ones in sight
+
+// Only the rows in sight (and a margin) are drawn, with empty space for the
+// rest: the server keeps thousands of clips, and drawing them all made every
+// click and arrow key redraw the whole table.
+function useRowWindow(count: number) {
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const attachBox = useCallback((el: HTMLDivElement | null) => {
+    boxRef.current = el;
+    setBox(el);
+  }, []);
+  const [view, setView] = useState({ top: 0, height: 800 });
+  const [rowPx, setRowPx] = useState(ROW_GUESS_PX);
+  const [headPx, setHeadPx] = useState(0);
+
+  useEffect(() => {
+    if (!box) return;
+    let frame = 0;
+    const read = () => {
+      frame = 0;
+      setView({ top: box.scrollTop, height: box.clientHeight });
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(read);
+    };
+    const observer = new ResizeObserver(read); // also fires once on observe
+    observer.observe(box);
+    box.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      box.removeEventListener('scroll', onScroll);
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [box]);
+
+  // The second row drawn measures the row pitch (its top minus the first's).
+  const measureRow = useCallback((row: HTMLTableRowElement | null) => {
+    const prev = row?.previousElementSibling;
+    if (!row || !(prev instanceof HTMLElement)) return;
+    const pitch = row.getBoundingClientRect().top - prev.getBoundingClientRect().top;
+    if (pitch > 0) setRowPx(pitch);
+  }, []);
+  const measureHead = useCallback((head: HTMLTableSectionElement | null) => {
+    if (head) setHeadPx(head.getBoundingClientRect().height);
+  }, []);
+
+  // Scroll just enough to show row `index` (the arrows move the selection).
+  const reveal = useCallback(
+    (index: number) => {
+      const box = boxRef.current;
+      if (!box || index < 0) return;
+      const top = index * rowPx; // below the sticky header
+      if (top < box.scrollTop) box.scrollTop = top;
+      else if (headPx + top + rowPx > box.scrollTop + box.clientHeight)
+        box.scrollTop = headPx + top + rowPx - box.clientHeight;
+    },
+    [rowPx, headPx],
+  );
+
+  const first = Math.max(0, Math.floor((view.top - headPx) / rowPx) - OVERSCAN);
+  const last = Math.min(count, Math.ceil((view.top + view.height - headPx) / rowPx) + OVERSCAN);
+  return {
+    attachBox,
+    measureRow,
+    measureHead,
+    reveal,
+    first,
+    last,
+    padTop: first * rowPx,
+    padBottom: Math.max(0, count - last) * rowPx,
+  };
+}
+
+function Spacer({ px, cols }: { px: number; cols: number }) {
+  if (px <= 0) return null;
+  return (
+    <tr aria-hidden="true">
+      <td colSpan={cols} style={{ height: px, padding: 0, border: 0 }} />
+    </tr>
+  );
+}
+
 function countClips(n: number): string {
   return `${n} clip${n === 1 ? '' : 's'}`;
 }
@@ -115,7 +199,13 @@ export function ClipsPage() {
   // "Today" and friends count from when the page opened.
   const [now] = useState(() => Date.now());
 
-  const filters = useMemo(() => readFilters(params), [params]);
+  // The filters without ?clip=, so picking a clip does not re-filter the list.
+  const filterQuery = (() => {
+    const rest = new URLSearchParams(params);
+    rest.delete('clip');
+    return rest.toString();
+  })();
+  const filters = useMemo(() => readFilters(new URLSearchParams(filterQuery)), [filterQuery]);
   const { duplicates } = library;
 
   // What each clip can be searched by, worked out once per list (not per keystroke).
@@ -250,9 +340,10 @@ export function ClipsPage() {
   });
 
   // Keep the selected row in view as the arrows move it.
+  const { attachBox, measureRow, measureHead, reveal, first, last, padTop, padBottom } = useRowWindow(filtered.length);
   useEffect(() => {
-    if (selected) document.getElementById(`clip-row-${selected.id}`)?.scrollIntoView({ block: 'nearest' });
-  }, [selected]);
+    reveal(selectedIndex);
+  }, [selected?.id, selectedIndex, reveal]);
 
   const selectedCamera = selected?.cameraId ? cameras.find((c) => c.id === selected.cameraId) : undefined;
   const keeperId = selected ? duplicates.get(selected.id) : undefined;
@@ -377,7 +468,9 @@ export function ClipsPage() {
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          <div className="max-h-[40vh] min-h-0 overflow-y-auto border-b border-line md:max-h-none md:w-[560px] md:shrink-0 md:border-b-0 md:border-r lg:w-[720px]">
+          <div
+            ref={attachBox}
+            className="max-h-[40vh] min-h-0 overflow-y-auto border-b border-line md:max-h-none md:w-[560px] md:shrink-0 md:border-b-0 md:border-r lg:w-[720px]">
             {filtered.length === 0 ? (
               <div className="space-y-3 px-4 py-8 text-[12px] text-dim">
                 <div>No clips match these filters.</div>
@@ -389,7 +482,7 @@ export function ClipsPage() {
               </div>
             ) : (
               <table className={tableClass}>
-                <thead className="sticky top-0 bg-console">
+                <thead ref={measureHead} className="sticky top-0 bg-console">
                   <tr>
                     {canDelete && (
                       <th className={`${thClass} w-8`}>
@@ -411,7 +504,8 @@ export function ClipsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filtered.map((clip) => {
+                  <Spacer px={padTop} cols={canDelete ? 6 : 5} />
+                  {filtered.slice(first, last).map((clip, i) => {
                     const isSelected = clip.id === selected?.id;
                     const badge = REVIEW_BADGE[clip.review];
                     const summary = clipSummary(clip);
@@ -419,6 +513,7 @@ export function ClipsPage() {
                     return (
                       <tr
                         key={clip.id}
+                        ref={i === 1 ? measureRow : undefined}
                         id={`clip-row-${clip.id}`}
                         onClick={() => select(clip)}
                         aria-selected={isSelected}
@@ -464,6 +559,7 @@ export function ClipsPage() {
                       </tr>
                     );
                   })}
+                  <Spacer px={padBottom} cols={canDelete ? 6 : 5} />
                 </tbody>
               </table>
             )}
