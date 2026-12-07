@@ -309,6 +309,7 @@ py -3.12 -m venv .venv
 - **Hands23** cần thêm detectron2 (build từ source) và file weights trong `back-end/third_party/`; cách cài trong [`back-end/tracking/README.md`](back-end/tracking/README.md). Thiếu Hands23 thì server vẫn chạy nhưng không báo được lần lấy nào, chỉ còn pose.
 - **Trọng số YOLOE, VitTrack, OSNet-AIN** tự tải lần đầu. Với máy không có mạng, tải trước bằng `python -m tracking.item_models --fetch` (chạy trong `back-end/`).
 - Đợi dòng `listening ws://127.0.0.1:8765` là server đã sẵn sàng.
+- `.venv/`, `third_party/`, `data/` và `.env` không có trong repo. Trên máy mới: tạo venv như trên, chép `back-end/third_party/` (và `.env` nếu dùng Telegram) từ máy cũ rồi build detectron2 lại. Lỗi `.venv\Scripts\python.exe : The module '.venv' could not be loaded` nghĩa là chưa tạo venv hoặc đang không đứng trong `back-end/`.
 
 Các cờ hay dùng:
 
