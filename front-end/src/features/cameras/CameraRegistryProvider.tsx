@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { createAppApi } from '../../api/appApi';
 import { getServerClient, type ConnectionState } from '../../api/serverClient';
 import type { CameraHealth } from '../../api/types';
-import type { Camera, CameraPatch, NewCamera } from '../../domain/types';
+import type { Camera, CameraPatch, CameraTone, NewCamera } from '../../domain/types';
 import { CameraRegistryContext } from './cameraRegistryContext';
 
 const appApi = createAppApi();
@@ -74,9 +74,12 @@ export function CameraRegistryProvider({ children }: { children: ReactNode }) {
     setCameras((prev) => prev.filter((c) => c.id !== id));
   }, []);
 
+  const previewTone = useCallback((id: string, tone: CameraTone | null) => appApi.cameras.previewTone(id, tone), []);
+  const autoTone = useCallback((id: string) => appApi.cameras.autoTone(id), []);
+
   const value = useMemo(
-    () => ({ cameras, health, connection, loading, error, create, update, remove }),
-    [cameras, health, connection, loading, error, create, update, remove],
+    () => ({ cameras, health, connection, loading, error, create, update, remove, previewTone, autoTone }),
+    [cameras, health, connection, loading, error, create, update, remove, previewTone, autoTone],
   );
   return <CameraRegistryContext.Provider value={value}>{children}</CameraRegistryContext.Provider>;
 }

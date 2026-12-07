@@ -8,6 +8,7 @@ import type { CameraHealth, SensorEvent, SensorLive, UsbDevice } from './types';
 import type {
   Camera,
   CameraPatch,
+  CameraTone,
   NewCamera,
   NewSensor,
   NewUser,
@@ -51,6 +52,9 @@ export interface CamerasApi {
   update(id: string, patch: CameraPatch): Promise<Camera>; // fields left out stay as they are
   remove(id: string): Promise<void>; // its clips stay
   usbDevices(): Promise<UsbDevice[]>; // cameras plugged into the server machine
+  // the picture's tone on the running camera, not saved (null: back to the saved one)
+  previewTone(id: string, tone: CameraTone | null): Promise<void>;
+  autoTone(id: string): Promise<Pick<CameraTone, 'warmth' | 'tint'>>; // white balance from its picture
 }
 
 export interface SensorListing {

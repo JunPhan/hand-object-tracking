@@ -43,20 +43,10 @@ function mmss(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-const END_WORDS: Record<string, string> = {
-  placed: 'put down',
-  gone: 'carried out',
-  returned: 'put back',
-  paid: 'paid',
-  lost: 'lost',
-};
-
-// One item in a saved clip: "item 12 #4 put down at 0:07".
+// One item in a saved clip: "item 12 #4 placed 0:07". How it ended is the state's own name
+// (placed, gone; held: still in hand when the clip ended), as on the picture (ItemTrails).
 function clipItemText(it: ClipItem): string {
-  const end =
-    it.endOffsetMs === null
-      ? 'still held at the end'
-      : `${END_WORDS[it.state] ?? it.state} at ${mmss(it.endOffsetMs)}`;
+  const end = it.endOffsetMs === null ? 'held' : `${it.state} ${mmss(it.endOffsetMs)}`;
   return `item ${itemNo(it)} ${who(it.trackId)} ${end}`;
 }
 
@@ -76,10 +66,11 @@ function itemEntry(cameraId: string, ev: ItemEvent, picked: Map<string, number>)
   const since = picked.get(key);
   picked.delete(key);
   const held = since !== undefined ? ` · held ${mmss((ev.t - since) * 1000)}` : '';
+  // the end of a way: the state's own name, as on the picture (ItemTrails)
   if (ev.type === 'placed') {
-    return { ...base, tone: 'placed', message: `${item} put down by ${who(ev.person)}${where(ev.x, ev.y)}${held}` };
+    return { ...base, tone: 'placed', message: `${item} placed · ${who(ev.person)}${where(ev.x, ev.y)}${held}` };
   }
-  return { ...base, tone: 'gone', highlight: true, message: `${item} carried out by ${who(ev.person)}${held}` };
+  return { ...base, tone: 'gone', highlight: true, message: `${item} gone · ${who(ev.person)}${held}` };
 }
 
 export function WallProvider({ children }: { children: ReactNode }) {

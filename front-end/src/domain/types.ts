@@ -39,9 +39,21 @@ export interface Camera {
   enabled: boolean; // enabled = the server runs it around the clock
   note: string;
   createdAt: number;
+  tone?: CameraTone | null; // the picture's tone, set by hand (the server applies it to every frame)
 }
 
-export type NewCamera = Pick<Camera, 'name' | 'location' | 'source' | 'url' | 'enabled' | 'note'>;
+// A camera's picture tone (back-end/nvr/tone.py), each -100..100; 0 = as the camera sends it.
+export interface CameraTone {
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  warmth: number; // - blue, + amber
+  tint: number; // - green, + magenta
+}
+
+export type NewCamera = Pick<Camera, 'name' | 'location' | 'source' | 'url' | 'enabled' | 'note'> & {
+  tone?: CameraTone | null;
+};
 export type CameraPatch = Partial<NewCamera>;
 
 export type ClipReview = 'pending' | 'confirmed' | 'false_alarm';
@@ -67,10 +79,16 @@ export interface TrackedItem {
   endT: number | null; // null while held
   path: [number, number][]; // normalized 0-1, from where it was taken; last point = the item now while held
   end: [number, number] | null; // where its way ended
+  settling?: boolean; // let go a moment ago: the box still follows it, where it lies is final ~3 s after
+  placeUnsure?: boolean; // put down, but nothing new lies at `end`: shown hollow, and not once its way is dropped
   // With the server's item / hand models (Hands23, YOLOE + SAM 2 + VitTrack): the item's own box
   // (now while held, or where it lies), and the detector's name for it, a guess.
   box?: [number, number, number, number] | null;
   label?: string | null;
+  name?: string | null; // what it is, named from its picture once put down (CLIP, the lab's list); null: not sure
+  colour?: string | null; // its main colour, a Vietnamese word ("xanh lá"); a guess
+  colourNow?: string | null; // the word of its newest look (colour is the vote over its looks)
+  swatch?: string | null; // "#rrggbb": the colour that look measured, to check the word by eye
   // Across cameras: carried into this picture from that camera; its way ended in that camera
   // (put down there while this one still saw it in hand).
   from?: string | null;
@@ -92,6 +110,8 @@ export interface ClipItem {
   pickCameraId?: string; // ... and the one that saw it taken
   from?: string | null;
   endedIn?: string | null;
+  name?: string | null; // what it is (CLIP on its picture once put down, from 2026-11-27; older clips: the detector's guess)
+  colour?: string | null; // its main colour, a Vietnamese word ("xanh lá"), a guess
 }
 
 // A journey clip shows this camera from offsetMs on (until the next part).

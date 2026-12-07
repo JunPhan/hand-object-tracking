@@ -11,9 +11,11 @@ interface ClipDetailProps {
   camera: Camera | undefined; // the registered camera, if it still exists
   canReview: boolean; // did the server follow the items right?
   canDelete: boolean;
+  keeper?: Clip; // this clip repeats that one (domain/clips findDuplicates)
   getBlob: (id: string) => Promise<Blob | null>;
   onReview: (review: ClipReview) => Promise<void>;
   onDelete: () => void;
+  onShowKeeper?: (clip: Clip) => void;
 }
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -25,14 +27,15 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-// How an item's way ended, in the clip's Items row.
+// How an item's way ended, in the clip's Items row: the state's own name, the same word as
+// the Monitor (ItemTrails) and the clip video (follow.draw). held: still in hand when the clip ended.
 const ITEM_ENDED: Record<ItemState, string> = {
-  held: 'still in hand when the clip ended',
-  placed: 'put down',
-  returned: 'put back',
+  held: 'held',
+  placed: 'placed',
+  returned: 'returned',
   paid: 'paid',
-  gone: 'carried out of the picture',
-  lost: 'last seen in hand',
+  gone: 'gone',
+  lost: 'lost',
 };
 
 // m:ss from the start of the clip, e.g. 80000 -> "1:20".
@@ -42,7 +45,17 @@ function formatMark(ms: number) {
 }
 
 // Player, facts and verdict for one clip.
-export function ClipDetail({ clip, camera, canReview, canDelete, getBlob, onReview, onDelete }: ClipDetailProps) {
+export function ClipDetail({
+  clip,
+  camera,
+  canReview,
+  canDelete,
+  keeper,
+  getBlob,
+  onReview,
+  onDelete,
+  onShowKeeper,
+}: ClipDetailProps) {
   const [video, setVideo] = useState<{ id: string; url: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -139,6 +152,19 @@ export function ClipDetail({ clip, camera, canReview, canDelete, getBlob, onRevi
 
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1.5 text-[12px]">
           <Row label="Time">{formatClipRange(clip)}</Row>
+          {keeper && (
+            <Row label="Duplicate">
+              <span className="text-dim">Every item here is also in </span>
+              <button
+                type="button"
+                onClick={() => onShowKeeper?.(keeper)}
+                className="border border-line px-1.5 py-0.5 text-[11px] text-ink hover:bg-white/5"
+              >
+                {formatClipTime(keeper.startedAt)} ·{' '}
+                {keeper.parts?.length ? keeper.parts.map((p) => p.cameraName).join(' → ') : keeper.cameraName}
+              </button>
+            </Row>
+          )}
           <Row label="Length">{formatSeconds(clip.durationMs)}</Row>
           {clip.parts && clip.parts.length > 1 && (
             <Row label="Cameras">
@@ -168,7 +194,7 @@ export function ClipDetail({ clip, camera, canReview, canDelete, getBlob, onRevi
               <div className="space-y-1">
                 {clip.items.map((it) => (
                   <div key={it.id} className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-dim">{`Item ${itemNo(it)} · ${it.trackId !== null ? `#${it.trackId}` : 'person not told'}${it.from ? ` · from ${it.from}` : ''}${it.certain ? '' : ' (unsure)'}`}</span>
+                    <span className="text-dim">{`Item ${itemNo(it)} · ${it.trackId !== null ? `#${it.trackId}` : 'person not told'}${[it.name, it.colour].some(Boolean) ? ` · ${[it.name, it.colour].filter(Boolean).join(' ')}` : ''}${it.from ? ` · from ${it.from}` : ''}${it.certain ? '' : ' (unsure)'}`}</span>
                     <button
                       type="button"
                       onClick={() => seekTo(it.pickOffsetMs)}
@@ -249,6 +275,7 @@ export function ClipDetail({ clip, camera, canReview, canDelete, getBlob, onRevi
 
         <div className="text-[11px] text-dim">
           ↑ ↓ previous / next clip{canReview ? ' · C correct · W wrong (again to undo)' : ''}
+          {canDelete ? ' · X tick for delete' : ''}
         </div>
       </div>
     </div>

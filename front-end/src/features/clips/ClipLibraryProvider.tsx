@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { createAppApi } from '../../api/appApi';
 import { getServerClient } from '../../api/serverClient';
+import { findDuplicates } from '../../domain/clips';
 import type { Clip, ClipReview } from '../../domain/types';
 import { ClipLibraryContext } from './clipLibraryContext';
 
@@ -61,6 +62,15 @@ export function ClipLibraryProvider({ children }: { children: ReactNode }) {
     setClips((prev) => prev.filter((c) => c.id !== id));
   }, []);
 
+  const removeMany = useCallback(async (ids: string[]) => {
+    const result = await appApi.clips.removeMany(ids);
+    const gone = new Set(result.deleted);
+    setClips((prev) => prev.filter((c) => !gone.has(c.id)));
+    return result;
+  }, []);
+
+  const duplicates = useMemo(() => findDuplicates(clips), [clips]);
+
   const getBlob = useCallback((id: string) => appApi.clips.getBlob(id), []);
 
   const value = useMemo(
@@ -72,8 +82,10 @@ export function ClipLibraryProvider({ children }: { children: ReactNode }) {
       getBlob,
       review,
       remove,
+      removeMany,
+      duplicates,
     }),
-    [clips, loading, error, getBlob, review, remove],
+    [clips, loading, error, getBlob, review, remove, removeMany, duplicates],
   );
   return <ClipLibraryContext.Provider value={value}>{children}</ClipLibraryContext.Provider>;
 }

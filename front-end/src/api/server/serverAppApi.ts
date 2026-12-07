@@ -1,7 +1,7 @@
 // Cameras, clips and sensors live on the detection server. Roles are still checked
 // here, against the browser-side session, before anything goes out: the
 // server itself has no sign-in yet (it listens on 127.0.0.1 only).
-import type { Camera, Clip, NotifyStatus, NotifyTestResult, Sensor } from '../../domain/types';
+import type { Camera, CameraTone, Clip, NotifyStatus, NotifyTestResult, Sensor } from '../../domain/types';
 import type { CameraListing, CamerasApi, NotifyApi, SensorListing, SensorsApi } from '../appApi';
 import type { ClipStore } from '../clipStore';
 import { requireSession } from '../mock/mockAppApi';
@@ -51,6 +51,16 @@ export const serverCamerasApi: CamerasApi = {
     await requireSession('cameras.manage');
     return client().request<UsbDevice[]>('list_usb');
   },
+
+  async previewTone(id, tone) {
+    await requireSession('cameras.manage');
+    await client().request('preview_tone', { id, tone });
+  },
+
+  async autoTone(id) {
+    await requireSession('cameras.manage');
+    return client().request<Pick<CameraTone, 'warmth' | 'tint'>>('auto_tone', { id });
+  },
 };
 
 export const serverClipStore: ClipStore = {
@@ -77,6 +87,11 @@ export const serverClipStore: ClipStore = {
   async remove(id) {
     await requireSession('clips.delete');
     await client().request('delete_clip', { id });
+  },
+
+  async removeMany(ids) {
+    await requireSession('clips.delete');
+    return client().request<{ deleted: string[]; kept: string[] }>('delete_clips', { ids });
   },
 };
 

@@ -38,9 +38,10 @@ export function CameraTile({
   onOpen,
 }: CameraTileProps) {
   const live = health.state === 'live';
-  // A camera gone quiet for a moment keeps its last picture, dimmed under the
-  // notice, instead of a black tile; overlays only on a live picture.
-  const stale = camera.enabled && health.state === 'connecting' && frame !== null;
+  // A camera gone quiet (no picture, or its stream dropped and the server is
+  // retrying) keeps its last picture, dimmed under the notice, instead of a
+  // black tile; overlays only on a live picture.
+  const stale = camera.enabled && health.state !== 'live' && health.state !== 'disabled' && frame !== null;
   const showPicture = live && frame !== null;
   const lagging = live && health.error; // live, but the server says why the picture lags
   // The stage takes the picture's own aspect ratio (container query units),

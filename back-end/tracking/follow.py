@@ -207,6 +207,14 @@ class Params:
                                 # covers the wait before a put-down is final, hand_model merge_s)
     held_box_max: float = 0.2   # a hand model look whose object box is over this share of the picture is
                                 # not taken (not one object)
+    unseen_s: float = 20.0      # the hand model has not seen the item itself this long (nor since its
+                                # trail started): it is no longer followed. Its way goes back to where the
+                                # hand model last saw it and stays there, still held, no VitTrack, no YOLOE,
+                                # no hand path, no other hand taking it over, until the hand model sees it
+                                # again or a put-down / its holder leaving ends it. 0: off (the SSRC
+                                # paper's runs). 2026-12-06 10:38, Camera 1, item 113: seen held 2 s, then
+                                # 2.5 min of hand and VitTrack only, the box over a drawer, a power strip,
+                                # then a seated man's back
     held_lag_s: float = 0.5     # meanwhile, the hand model not seeing the item for this long and no box
                                 # following it: the hand that holds it is the path
     empty_wait_s: float = 4.0   # the hand that held it seen empty: on screen it waits where it was last
@@ -292,6 +300,8 @@ class Trail:
                                      # it lies is not known (no dot once its way is dropped)
     taken_from: tuple | None = None  # (region, fast + slow crops before, valid, crop once it was gone, area):
                                      # kept from the judgment "taken", to see it put back there (_put_back)
+    t_start: float = -1e9            # when this camera started following it
+    frozen: bool = False             # not seen by the hand model for unseen_s: not followed (_freeze)
 
     @property
     def active(self):
@@ -651,7 +661,7 @@ class Follower:
     def start(self, t, person, item, t_from, torso):
         """A pick was confirmed: follow `item` in `person`'s hand from t_from on."""
         tr = Trail(item, person, path=[(item.t_pick, float(item.point[0]), float(item.point[1]))],
-                   recent=deque(maxlen=self.p.smooth))
+                   recent=deque(maxlen=self.p.smooth), t_start=t)
         for tt, x, y in person.tips.get(item.hand, ()):
             if tt >= t_from:
                 self._add(tr, tt, x, y, torso)
@@ -1063,6 +1073,7 @@ class Follower:
             tr.path = [(t, float(point[0]), float(point[1]))]
             tr.recent.clear()
         tr.state, tr.t_end, tr.end = "held", None, None
+        tr.t_start, tr.frozen = t, False    # unseen_s counts from now
         tr.name_due = None                  # named again when put down again
         tr.settle_from = None
         tr.place_unsure = False
@@ -1126,6 +1137,7 @@ class Follower:
             got = seen.get(id(tr.person))
             side = getattr(it, "held_side", None) or it.hand
             tip = hand_tip(got[0], side) if got is not None else None
+            frozen = self._freeze(t, tr)
             if tr.held_recent(t, self.p.held_s):
                 # the hand model sees it held: its place is the path; put-downs come
                 # from the hand model, not from the hand standing still
@@ -1154,7 +1166,7 @@ class Follower:
                 tr.spots = []
                 continue
             # 2. with models: the item's own box, and a put-down seen on it
-            if self.vision is not None and img_bgr is not None:
+            if self.vision is not None and img_bgr is not None and not frozen:
                 where = self._follow_box(t, tr, img_bgr, covered, tip, got[1] if got is not None else tr.torso,
                                          img_full)
                 if where is not None:
@@ -1164,7 +1176,7 @@ class Follower:
                 # The track id was lost (crouching, turning, walking behind
                 # someone): the hand now at the item, whoever it is, holds it.
                 where = self._where(tr)
-                taker = self._hand_at(where, seen, tr.person) if where is not None else None
+                taker = self._hand_at(where, seen, tr.person) if where is not None and not frozen else None
                 if taker is not None:
                     old = tr.person
                     tr.person, (tr.item.hand, _tip) = taker[0], taker[1:]
@@ -1194,7 +1206,7 @@ class Follower:
             if got is None:
                 # its person is not seen right now (the track id may have just
                 # changed): a hand of someone else at the item takes it over
-                if t - tr.last_tip > self.p.reattach_after and tr.path:
+                if t - tr.last_tip > self.p.reattach_after and tr.path and not frozen:
                     taker = self._hand_at(self._where(tr), seen, tr.person)
                     if taker is not None:
                         old = tr.person
@@ -1204,6 +1216,8 @@ class Follower:
                 continue
             kp, torso = got[0], got[1]
             tr.torso = torso
+            if frozen:
+                continue                     # not followed: the way stays where the hand model last saw it
             if tip is None:
                 if tr.spot is not None and t - tr.last_tip > self.p.hand_gone_s:
                     self._leave(t, tr)
@@ -1241,6 +1255,32 @@ class Follower:
         return ended
 
     # ------------------------------------------------------------------ inside
+    def _freeze(self, t, tr):
+        """Not seen by the hand model for unseen_s (nor since this camera started
+        following it): no longer followed. Once, as it stops: its way cut back to
+        the hand model's last look, the box and the spots dropped. -> frozen now."""
+        if self.p.unseen_s <= 0:
+            return False
+        last = max(tr.held[0] if tr.held is not None else -1e9, tr.t_start)
+        if t - last <= self.p.unseen_s:
+            tr.frozen = False                # seen again: followed again
+            return False
+        if not tr.frozen:
+            tr.frozen = True
+            tr.tracker = tr.box = tr.finding = None
+            tr.spots, tr.spot = [], None
+            if tr.held is not None and tr.path:
+                lt, lx, ly = tr.held[:3]
+                kept = [q for q in tr.path if q[0] <= lt + 1e-6] or tr.path[:1]
+                if kept[-1][1:] != (lx, ly) and lt >= kept[-1][0]:
+                    kept.append((lt, float(lx), float(ly)))
+                tr.path = kept
+                tr.recent.clear()
+                tr.smooth_at = None
+            print(f"[follow] item {tr.item.id}: the hand model has not seen it for {t - last:.0f}s: "
+                  f"no longer followed, kept where it last saw it")
+        return True
+
     def _between_looks(self, t, tr, img_bgr, img_full=None):
         """Between two looks of the hand model: VitTrack (started on its last
         box) carries the item's box this frame. A box that left the object the
@@ -1726,11 +1766,12 @@ def _ascii(text):
     return "".join(c for c in text if not unicodedata.combining(c)).encode("ascii", "ignore").decode()
 
 
-def draw(img, items):
+def draw(img, items, held_labels=True):
     """Followed items (Follower.snapshot, normalized) drawn on a BGR picture:
     a red ring with a cross where it was taken from, the path, the item now (a
     box) or where it ended (a green dot where it was put down, else a filled
-    square with how it ended). The same marks as the dashboard's ItemTrails."""
+    square with how it ended). The same marks as the dashboard's ItemTrails.
+    held_labels=False: no text by items in hand (the caller writes its own)."""
     red, green = (77, 90, 255), (138, 195, 76)      # front-end tokens alarm, placed (BGR)
     h, w = img.shape[:2]
     k = max(1, round(w / 640))
@@ -1783,18 +1824,20 @@ def draw(img, items):
                 cv2.circle(img, (x, y), r, (0, 0, 0), k + 2, cv2.LINE_AA)
                 cv2.circle(img, (x, y), r - k, green, k, cv2.LINE_AA)
                 color = green
-                label = f"{name} put down, place unsure"
+                label = f"{name} placed?"   # the state's own name, as on the Monitor (ItemTrails)
             elif it["state"] == "placed":
                 cv2.circle(img, (x, y), r, (0, 0, 0), -1, cv2.LINE_AA)
                 cv2.circle(img, (x, y), r - k, green, -1, cv2.LINE_AA)
                 color = green
-                label = f"{name} let go" if it.get("settling") else f"{name} put down here"
+                label = f"{name} settling" if it.get("settling") else f"{name} placed"
             else:
                 cv2.rectangle(img, (x - r, y - r), (x + r, y + r), (0, 0, 0), -1)
                 cv2.rectangle(img, (x - r + k, y - r + k), (x + r - k, y + r - k), color, -1)
                 label = f"{name} {it['state']}"
             at = (x + r + 3 * k, y + 4 * k)
         else:
+            continue
+        if held and not held_labels:
             continue
         cv2.putText(img, label, at, cv2.FONT_HERSHEY_SIMPLEX, 0.45 * k, (0, 0, 0), 3 * k, cv2.LINE_AA)
         cv2.putText(img, label, at, cv2.FONT_HERSHEY_SIMPLEX, 0.45 * k, color, k, cv2.LINE_AA)

@@ -1,19 +1,44 @@
 import type { ItemState, TrackedItem } from '../../../domain/types';
 import { itemNo } from '../../../domain/types';
+import { itemLooks } from '../../../domain/clips';
 
-// What the end marker of an item's way says.
+// What the end marker of an item's way says: the state's own name, the same word as the
+// clip video (follow.draw) and the clip's Items row (ClipDetail), so one word means one thing.
 const ENDED: Record<Exclude<ItemState, 'held'>, string> = {
-  placed: 'put down here',
-  returned: 'put back',
+  placed: 'placed',
+  returned: 'returned',
   paid: 'paid',
-  gone: 'carried out',
-  lost: 'last seen in hand',
+  gone: 'gone',
+  lost: 'lost',
 };
+
+// The colour the server measured on the item's newest look, beside its words: a
+// wrong word with a right swatch is the naming; a wrong swatch is the box (off the
+// item) or the camera's colours (Cameras → Picture colours).
+function Swatch({ it }: { it: TrackedItem }) {
+  if (!it.swatch) return null;
+  const now = it.colourNow && it.colourNow !== it.colour ? ` (now ${it.colourNow})` : '';
+  return (
+    <>
+      <span
+        className="ml-1 inline-block h-2 w-2 border border-black align-middle"
+        style={{ backgroundColor: it.swatch }}
+        title={`Measured on its newest look: ${it.swatch}${it.colourNow ? `, "${it.colourNow}"` : ''}`}
+      />
+      {now}
+    </>
+  );
+}
 
 // Items taken, as the server follows them: a red ring with a cross where each
 // was taken from, the way it went (in the hand that holds it), a frame around
 // the item while it is held, and where its way ended (a green dot where it was
 // put down). Coordinates 0-1 on the stage.
+//
+// The server analyses ~8 frames/s a camera while the picture runs at up to 25: the item's
+// box and dot glide between two analysed frames (GLIDE) instead of jumping; none with
+// reduced motion.
+const GLIDE = 'transition-[left,top,width,height] duration-150 ease-linear motion-reduce:transition-none';
 export function ItemTrails({ items }: { items?: TrackedItem[] }) {
   if (!items?.length) return null;
   return (
@@ -52,11 +77,22 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
       {items.map((it) => {
         const [sx, sy] = it.path[0] ?? [0, 0];
         const now = it.path[it.path.length - 1];
-        const name = `item ${itemNo(it)}`; // the detector's guess at what it is stays in the tooltip: often wrong
-        // still in hand: who holds it, where it came from, and how sure the server is that it is an item at all
+        const name = `item ${itemNo(it)}`;
+        // still in hand: who holds it, what the models guess it is (name, colour), where it came
+        // from, and how sure the server is that it is an item at all
         const who = it.trackId !== null ? `#${it.trackId}` : '#…';
-        const holding = `${name} · ${who}${it.from ? ` · from ${it.from}` : ''}${it.certain ? '' : ' · unsure'}`;
-        const ended = it.endedIn ? `${ENDED[it.state as Exclude<ItemState, 'held'>]} (${it.endedIn})` : null;
+        const looks = itemLooks({ name: it.name, colour: it.colour }); // name: CLIP once put down; never the detector's guess
+        const holding = `${name} · ${who}${looks ? ` · ${looks}` : ''}${it.from ? ` · from ${it.from}` : ''}${it.certain ? '' : ' · unsure'}`;
+        // put down where nothing new lies (its box slid onto a wall, a chair, a person): where it
+        // lies is not known; a hollow dot while its way shows, then nothing
+        const unsure = it.state === 'placed' && !!it.placeUnsure;
+        const ended = unsure
+          ? 'placed?'
+          : it.state === 'placed' && it.settling
+            ? 'settling' // let go: the server still follows it; where it lies is final a moment later
+            : it.endedIn
+            ? `${ENDED[it.state as Exclude<ItemState, 'held'>]} (${it.endedIn})`
+            : null;
         return (
           <div key={it.id}>
             {it.path.length > 0 && (
@@ -80,7 +116,7 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
             {it.box && (
               <div
                 title={it.label ? `The detector's guess: ${it.label}` : undefined}
-                className={`pointer-events-none absolute border ${it.state === 'held' ? 'border-amber' : 'border-ink'}`}
+                className={`pointer-events-none absolute border ${GLIDE} ${it.state === 'held' ? 'border-amber' : 'border-ink'}`}
                 style={{
                   left: `${it.box[0] * 100}%`,
                   top: `${it.box[1] * 100}%`,
@@ -91,29 +127,33 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
                 {it.state === 'held' && (
                   <span className="absolute -top-4 left-0 whitespace-nowrap bg-amber px-1 text-[10px] font-bold text-black">
                     {holding}
+                    <Swatch it={it} />
                   </span>
                 )}
               </div>
             )}
             {it.state === 'held' && !it.box && now && (
               <div
-                className="pointer-events-none absolute h-[5cqmin] w-[5cqmin] -translate-x-1/2 -translate-y-1/2 border border-amber"
+                className={`pointer-events-none absolute h-[5cqmin] w-[5cqmin] -translate-x-1/2 -translate-y-1/2 border border-amber ${GLIDE}`}
                 style={{ left: `${now[0] * 100}%`, top: `${now[1] * 100}%` }}
               >
                 <span className="absolute -top-4 left-0 whitespace-nowrap bg-amber px-1 text-[10px] font-bold text-black">
                   {holding}
+                  <Swatch it={it} />
                 </span>
               </div>
             )}
-            {it.state !== 'held' && it.end && (
+            {it.state !== 'held' && it.end && !(unsure && it.path.length === 0) && (
               <div
-                className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+                className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 ${GLIDE}`}
                 style={{
                   left: `${it.end[0] * 100}%`,
                   top: `${it.end[1] * 100}%`,
                 }}
               >
-                {it.state === 'placed' ? (
+                {unsure ? (
+                  <span className="block h-2.5 w-2.5 rounded-full border-2 border-placed bg-transparent" />
+                ) : it.state === 'placed' ? (
                   <span className="block h-2.5 w-2.5 rounded-full border border-black bg-placed" />
                 ) : (
                   <span className="block h-2 w-2 border border-black bg-ink" />

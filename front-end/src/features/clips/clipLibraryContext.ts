@@ -12,6 +12,8 @@ export interface ClipLibrary {
   getBlob: (id: string) => Promise<Blob | null>;
   review: (id: string, review: ClipReview) => Promise<Clip>;
   remove: (id: string) => Promise<void>;
+  removeMany: (ids: string[]) => Promise<{ deleted: string[]; kept: string[] }>;
+  duplicates: Map<string, string>; // clip id -> the clip to keep instead (domain/clips findDuplicates)
 }
 
 export const ClipLibraryContext = createContext<ClipLibrary | null>(null);

@@ -7,4 +7,6 @@ export interface ClipStore {
   getBlob(id: string): Promise<Blob | null>; // null: the video file is gone
   review(id: string, review: ClipReview): Promise<Clip>; // records who reviewed it and when
   remove(id: string): Promise<void>; // metadata and video
+  // Many at once (the day's cleanup); clips reviewed Correct are kept.
+  removeMany(ids: string[]): Promise<{ deleted: string[]; kept: string[] }>;
 }
