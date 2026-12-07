@@ -295,9 +295,9 @@ def journey_open(item_id, besides=()):
     return identity.shared().journey_open(item_id, besides)
 
 
-def draw_items(img, items):
+def draw_items(img, items, held_labels=True):
     """Followed items (out["items"]) drawn on a picture, e.g. a clip frame."""
-    return _tracker.follow.draw(img, items) if _tracker is not None else img
+    return _tracker.follow.draw(img, items, held_labels) if _tracker is not None else img
 
 
 def apply(sess, t, img, out, camera=None):

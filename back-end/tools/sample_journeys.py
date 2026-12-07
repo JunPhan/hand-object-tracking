@@ -4,6 +4,7 @@ one by one (not clips the viewer chose, and per item, not per clip).
 
     python tools/sample_journeys.py --clips data/clips.json --days 2026-11-25 2026-11-30 --n 100 --out sample.csv
     python tools/sample_journeys.py --clips tools/out/ssrc/full/TN9/cameras_*/clips.json --n 50 --out sample_tn9.csv
+    python tools/sample_journeys.py --days 2026-12-01 2026-12-02 2026-12-03 2026-12-04 2026-12-05         --per-item --skip-camera Home --n 200 --out ../docs/bao-cao/thuc-nghiem/danh_gia_kltn.csv
 
 Every item of every item clip of those days is a candidate; --n of them are
 drawn (--seed fixed, so the sample can be told and redrawn). Each is played
@@ -18,7 +19,11 @@ number on it), then judged:
     4  wrong who   a real pick, the end right, but the item / person mixed with another
     s  cannot tell        r  play again        q  stop (what was done is kept)
 
-Rows already in --out are not asked again.
+A verdict key works while the clip plays too: once you can tell, press it and the next one
+starts. Rows already in --out are not asked again, so a stopped run goes on where it stopped.
+
+--per-item: an item seen by two cameras is in several clips (each camera's, the joined one);
+draw each item once, in the clip with the most cameras (else the one that shows most of it).
 """
 
 import argparse
@@ -54,6 +59,7 @@ def candidates(clip_files, days):
                 if it.get("pickOffsetMs") is None:
                     continue
                 out.append({"clip": c["id"], "file": path, "camera": c.get("cameraName", ""), "day": day,
+                            "cams": len(c.get("cameraIds") or [c.get("cameraId")]),
                             "item": it["id"], "no": it.get("no"), "state": it.get("state"),
                             "pick_s": it["pickOffsetMs"] / 1000,
                             "end_s": (it.get("endOffsetMs") or c.get("durationMs", 0)) / 1000,
@@ -61,7 +67,17 @@ def candidates(clip_files, days):
     return out
 
 
+def per_item(cands):
+    best = {}
+    for c in cands:
+        k = (c["cams"], c["end_s"] - c["pick_s"])
+        if c["item"] not in best or k > best[c["item"]][0]:
+            best[c["item"]] = (k, c)
+    return [c for _, c in sorted(best.values(), key=lambda kc: (kc[1]["day"], kc[1]["clip"], kc[1]["item"]))]
+
+
 def play(path, a, b, label):
+    """Plays a..b; returns the key that stopped it early (a verdict, r, q), else None."""
     cap = cv2.VideoCapture(path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 15.0
     cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, int(a * fps)))
@@ -72,9 +88,14 @@ def play(path, a, b, label):
             break
         cv2.putText(frame, label, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
         cv2.imshow("journey", frame)
-        if cv2.waitKey(max(1, int(1000 / fps / 1.5))) & 0xFF == ord(" "):   # 1.5x; space: to the end
+        key = cv2.waitKey(max(1, int(1000 / fps / 1.5))) & 0xFF   # 1.5x
+        if key == ord(" "):                                        # space: to the end
             break
+        if key in VERDICTS or key in (ord("r"), ord("q"), 27):
+            cap.release()
+            return key
     cap.release()
+    return None
 
 
 def main():
@@ -84,6 +105,8 @@ def main():
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--seed", type=int, default=2026)
     ap.add_argument("--camera", help="only this camera's clips")
+    ap.add_argument("--skip-camera", nargs="*", default=[], help="leave out these cameras' clips (by name)")
+    ap.add_argument("--per-item", action="store_true", help="each item once (see above)")
     ap.add_argument("--sample", help="judge the journeys of this list (tools/sample_strips.py's sample.csv) "
                                      "instead of drawing them here")
     ap.add_argument("--out", default="sample.csv")
@@ -95,7 +118,10 @@ def main():
         print(f"{len(picked)} journeys from {a.sample}")
     else:
         files = [f for pat in a.clips for f in glob.glob(pat)]
-        cands = [c for c in candidates(files, set(a.days or [])) if not a.camera or c["camera"] == a.camera]
+        cands = [c for c in candidates(files, set(a.days or []))
+                 if (not a.camera or c["camera"] == a.camera) and c["camera"] not in a.skip_camera]
+        if a.per_item:
+            cands = per_item(cands)
         picked = random.Random(a.seed).sample(cands, min(a.n, len(cands)))
         print(f"{len(cands)} journeys, {len(picked)} drawn (seed {a.seed})")
 
@@ -114,8 +140,9 @@ def main():
                 continue
             label = f"{i}/{len(picked)}  Mon {c['no']} ({c['state']})  1 right 2 no pick 3 wrong end 4 wrong who"
             while True:
-                play(c["file"], max(0.0, c["pick_s"] - 2), c["end_s"] + 2, label)
-                key = cv2.waitKey(0) & 0xFF
+                key = play(c["file"], max(0.0, c["pick_s"] - 2), c["end_s"] + 2, label)
+                if key is None:
+                    key = cv2.waitKey(0) & 0xFF
                 while key not in VERDICTS and key not in (ord("r"), ord("q"), 27):
                     key = cv2.waitKey(0) & 0xFF
                 if key == ord("r"):

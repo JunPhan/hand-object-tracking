@@ -118,12 +118,57 @@ def id_colour(gid):
     return tuple(int(c) for c in cv2.cvtColor(np.uint8([[[hue, 200, 255]]]), cv2.COLOR_HSV2BGR)[0, 0])
 
 
-def draw_panel(frame, out, name, t):
+FONT = "C:/Windows/Fonts/arialbd.ttf"
+AMBER, ALARM = (255, 176, 32), (255, 90, 77)          # front-end tokens amber, alarm (RGB)
+_font = None
+
+
+def monitor_labels(img, items):
+    """--monitor-labels: the Live Monitor's line by each item in hand, Vietnamese
+    included ("item 672 · #3992 · đen · from Camera 2", its colour swatch), and
+    "item 672 came in here" / "item 672 taken" by where it came from."""
+    from PIL import Image, ImageDraw, ImageFont
+    global _font
+    if _font is None:
+        _font = ImageFont.truetype(FONT, 15)
+    pil = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    d = ImageDraw.Draw(pil)
+
+    def tag(x, y, text, bg, swatch=None):
+        right = x + 4 + d.textlength(text, font=_font) + (18 if swatch else 4)
+        if right > PANEL_W:                      # kept inside the picture, like the Monitor's
+            x, right = x - (right - PANEL_W), PANEL_W
+        x = max(0, x)
+        d.rectangle((x, y, right, y + 20), fill=bg)
+        d.text((x + 4, y + 2), text, font=_font, fill=(0, 0, 0))
+        if swatch:
+            d.rectangle((right - 14, y + 5, right - 4, y + 15), fill=swatch, outline=(0, 0, 0))
+
+    for it in items:
+        if it["state"] != "held" or not it.get("moved", True) or not it["path"]:
+            continue
+        name = f"item {it.get('no') or it['id']}"
+        who = f"#{it['trackId']}" if it.get("trackId") is not None else "#…"
+        looks = " ".join(x for x in (it.get("name"), it.get("colour")) if x)
+        line = f"{name} · {who}" + (f" · {looks}" if looks else "") + (f" · from {it['from']}" if it.get("from") else "") \
+            + ("" if it.get("certain", True) else " · unsure")
+        if it.get("box"):
+            x, y = it["box"][0] * PANEL_W, it["box"][1] * PANEL_H
+        else:
+            x, y = it["path"][-1][0] * PANEL_W - 12, it["path"][-1][1] * PANEL_H - 12
+        tag(int(x), max(0, int(y) - 22), line, AMBER, it.get("swatch"))
+        sx, sy = it["path"][0][0] * PANEL_W, it["path"][0][1] * PANEL_H
+        tag(int(sx) + 10, int(sy) - 10, f"{name} came in here" if it.get("from") else f"{name} taken", ALARM)
+    return cv2.cvtColor(np.asarray(pil), cv2.COLOR_RGB2BGR)
+
+
+def draw_panel(frame, out, name, t, labels=False):
     """A camera's frame for --video: its items (as clips draw them), each person's
-    box and id (one colour per id across cameras; grey: no id yet, or none)."""
+    box and id (one colour per id across cameras; grey: no id yet, or none).
+    labels: the Live Monitor's line by each item in hand (monitor_labels)."""
     img = cv2.resize(frame, (PANEL_W, PANEL_H), interpolation=cv2.INTER_AREA)
     if out.get("items"):
-        img = following.draw_items(img, out["items"])
+        img = following.draw_items(img, out["items"], held_labels=not labels)
     for b in out.get("boxes") or ():
         p1 = (int(b["x1"] * PANEL_W), int(b["y1"] * PANEL_H))
         p2 = (int(b["x2"] * PANEL_W), int(b["y2"] * PANEL_H))
@@ -135,6 +180,8 @@ def draw_panel(frame, out, name, t):
         cv2.rectangle(img, (p1[0], max(0, p1[1] - th - 10)), (p1[0] + tw + 8, max(th + 10, p1[1])), col, -1)
         cv2.putText(img, label, (p1[0] + 4, max(th + 4, p1[1] - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
                     (0, 0, 0), 2, cv2.LINE_AA)
+    if labels and out.get("items"):
+        img = monitor_labels(img, out["items"])     # over the people's boxes, as on the Monitor
     cv2.rectangle(img, (0, 0), (PANEL_W, 34), (0, 0, 0), -1)
     cv2.putText(img, f"{name}   {t:6.1f}s", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2, cv2.LINE_AA)
     return img
@@ -194,7 +241,7 @@ async def run(a, videos, names):
             if following.enabled():
                 await asyncio.to_thread(following.apply, w.session, t, frame, out, w.camera)
             if video is not None:
-                video.panels[k] = draw_panel(frame, out, w.camera["name"], t - t0)
+                video.panels[k] = draw_panel(frame, out, w.camera["name"], t - t0, a.monitor_labels)
             jpeg = cams.display_jpeg(frame)
             w._feed(t, jpeg, out.get("items") or [])      # offline: every frame is analysed
             w._track_clip(t, out.get("items") or [])
@@ -242,6 +289,9 @@ def main():
     ap.add_argument("--debug-identity", action="store_true", help="print every id decision")
     ap.add_argument("--video", help="also write the cameras side by side to this .mp4: each person's box "
                                     "and id (one colour per id, the same in every camera), the items")
+    ap.add_argument("--monitor-labels", action="store_true",
+                    help="--video: the Live Monitor's line by each item in hand "
+                         "(\"item 672 · #3992 · đen · from Camera 2\") instead of the clips' short one")
     ap.add_argument("--out", default=os.path.join(HERE, "out"))
     a = ap.parse_args(argv)
     if a.split:

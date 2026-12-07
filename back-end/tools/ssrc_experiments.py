@@ -92,9 +92,26 @@ def events_of(config, tn):
 ONE_CAMERA = False   # --one-camera: every run with --no-cross-camera
 
 
+# the settings the paper's numbers were run with, where the server's defaults changed since
+# (2026-12-06: hands.min_held 1 -> 2, follow.unseen_s 0 -> 20): its tables come out the same
+PAPER_SET = ["hands.min_held=1", "follow.unseen_s=0"]
+
+
+def pin_paper(server):
+    """server options -> the same with PAPER_SET in its --set (one --set: a second would
+    replace the first); a setting the config gives itself wins."""
+    server = list(server)
+    if "--set" not in server:
+        return server + ["--set", *PAPER_SET]
+    i = server.index("--set") + 1
+    given = {s.split("=")[0] for s in server[i:] if "=" in s}
+    return server[:i] + [s for s in PAPER_SET if s.split("=")[0] not in given] + server[i:]
+
+
 def run(manifest, config, server, tn):
     if ONE_CAMERA and "--no-cross-camera" not in server:
         server = [*server, "--no-cross-camera"]
+    server = pin_paper(server)
     if events_of(config, tn):
         return
     m = manifest[tn]

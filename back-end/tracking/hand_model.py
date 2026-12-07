@@ -390,6 +390,14 @@ class Params:
     win_s: float = 2.0          # the "holding" share is taken over this long
     hold_on: float = 0.5        # share of looks with an object held, to start holding
     hold_off: float = 0.2       # ... at or under which holding ends
+    min_held: int = 2           # ... and at least this many looks of it with an object held. With 1 (until
+                                # 2026-12-06, the SSRC paper's runs), one look the model wrongly saw an
+                                # object in the hand, then any look, was a pick (the window starts at that
+                                # look: share 1/2). Live on 2026-12-05/06 Hands23 looked ~1.2 times a second
+                                # a camera (CPU-bound), such a hold lasted ~2.5-4 s and its way followed the
+                                # empty hand far enough to show. Offline (tools/out/min_held): V14 picks
+                                # reported 9 -> 7, puts 8 -> 6, none of the true ones lost; V21 a pick at
+                                # 4 s (held 30 s) and an item that never moved (95-100 s) gone
     obj_score: float = 0.3      # a held object this sure counts
     hand_r: float = 0.8         # a hand box this close (torso lengths) to a wrist belongs to that person ...
     box_margin: float = 0.5     # ... else to the person whose box, grown this much (torso lengths), holds it
@@ -616,7 +624,8 @@ class HoldWatch:
             out.append({"kind": "empty", "key": key, "hold": st.hid, "side": st.side, "t": t,
                         "point": None, "box": None})
         share = sum(1 for x in st.looks if x[1] is not None) / len(st.looks)
-        if not st.on and share >= p.hold_on and len(st.looks) >= 2:
+        if (not st.on and share >= p.hold_on and len(st.looks) >= 2
+                and sum(1 for x in st.looks if x[1] is not None) >= p.min_held):
             st.on = True
             near = (st.off_at is not None and t - st.off_at[0] <= p.merge_s
                     and st.off_at[1] is not None and pt is not None

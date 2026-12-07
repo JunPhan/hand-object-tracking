@@ -408,6 +408,7 @@ def main():
     ok = repick(ok)
     ok = across_cameras(ok)
     ok = stale_and_place(ok)
+    ok = unseen_not_followed(ok)
     ok = one_id_one_body(ok)
     ok = pose_duplicates(ok)
     ok = crowded_lab(ok)
@@ -489,6 +490,86 @@ def repick(ok):
             and kinds(events).count("repick") == 1 and trails[0].state == "placed")
     return check(ok, good, f"put down, taken again 0.3 s later at the same spot -> one item, its way goes on: "
                            f"{kinds(events)}, {len(trails)} item(s)")
+
+
+def unseen_not_followed(ok):
+    """2026-12-06 10:38, Camera 1, item 113: seen held 2 s, then minutes of the hand and
+    VitTrack alone, the way over a drawer, a power strip, a seated man's back. Not seen by
+    the hand model for follow.unseen_s: no longer followed, its way back where it was last
+    seen, still held; seen again: followed again."""
+    from tracking import hand_model
+
+    class Feed:
+        def __init__(self):
+            self.due = []
+
+        def submit(self, t, img, scale=1.0, offset=(0, 0)):
+            hands = []
+            if 1.0 <= t <= 2.5 or 30.0 <= t <= 31.5:
+                x = 160 + 20 * (t - 1.0) if t <= 2.5 else 300.0
+                hands = [hand_model.Hand((x - 15, 190, x + 15, 220), "right", 0.9, "object",
+                                         (x - 10, 180, x + 10, 200), 0.8, "neither held", True)]
+            self.due.append((t, hands))       # between: no hand of theirs seen (the body hides it)
+
+        def take(self):
+            out, self.due = self.due, []
+            return out
+
+    tracker = item_tracker.ItemTracker(hands=Feed())
+    tracker.follow.p.move_min = 0.0
+
+    def hand_x(t):
+        if t <= 2.5:
+            return 160 + 20 * max(t - 1.0, 0.0)
+        if t < 29.5:
+            return 190 + 100 * abs(np.sin(0.3 * (t - 2.5)))   # the hand wanders about, the object unseen
+        return 300.0
+
+    def step(t):
+        x = hand_x(t)
+        kp = person(wrist_r=(x, 200), elbow_r=(x - 40, 170))
+        return tracker.update(t, frame(False), [(1, kp, (x - 100, 40, x + 60, 290))])
+
+    t, mid = 0.0, None
+    while t < 32.0:
+        step(t)
+        if mid is None and t >= 28.0:
+            tr = tracker.follow.trails[0] if tracker.follow.trails else None
+            mid = (tr is not None and tr.active and tr.frozen, round(max(q[1] for q in tr.path)) if tr else None)
+        t += 1 / FPS
+    tr = tracker.follow.trails[0] if tracker.follow.trails else None
+    good = (mid is not None and mid[0] and mid[1] is not None and mid[1] <= 205
+            and tr is not None and tr.active and not tr.frozen and abs(tr.path[-1][1] - 300) <= 25)
+    ok = check(ok, good, f"seen held 1-2.5 s, then 27 s unseen while the hand wanders -> at 28 s "
+                         f"{'not followed' if mid and mid[0] else 'still followed'}, way back to x <= "
+                         f"{None if mid is None else mid[1]}; seen again at x 300 -> followed again "
+                         f"(way ends at x {None if tr is None else round(tr.path[-1][1])})")
+
+    # 2026-12-06 11:00-11:03, Camera 1: a man on the phone, each new look of it (a new hold)
+    # a new item while the last one, unseen, was no longer followed: a pick by the holder of
+    # an unseen item, of its size, is that item; of another size, another thing
+    tracker = item_tracker.ItemTracker(hands=Feed())
+    tracker.follow.p.move_min = 0.0
+    t = 0.0
+    while t < 25.0:
+        step(t)
+        t += 1 / FPS
+    person_ = next(iter(tracker.people.values()), None)
+    tr = tracker.follow.trails[0] if tracker.follow.trails else None
+    frozen = tr is not None and tr.frozen
+
+    def pick(box):
+        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        return tracker._hold_event(t, {"kind": "pick", "key": id(person_), "hold": 99, "side": "right",
+                                       "t": t, "point": (cx, cy), "box": box})
+    same = pick((290, 180, 310, 200)) if person_ is not None else None
+    n_same = len(tracker.follow.trails)
+    other = pick((200, 100, 300, 260)) if person_ is not None else None   # 40 times the area
+    n_other = len(tracker.follow.trails)
+    good = frozen and same == [] and n_same == 1 and kinds(other or []) == ["pick"] and n_other == 2
+    return check(ok, good, f"held, unseen 22 s (not followed), then a pick by the holder of its size -> "
+                           f"{'that item' if same == [] and n_same == 1 else f'{n_same} items'}; "
+                           f"of 40x its area -> {'a new item' if n_other == 2 else f'{n_other} items'}")
 
 
 def stale_and_place(ok):

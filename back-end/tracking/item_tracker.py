@@ -625,7 +625,33 @@ class ItemTracker:
                 inside = b[0] <= pt[0] <= b[2] and b[1] <= pt[1] <= b[3]
                 if (o >= 0.3 or inside) and max(o, 0.3 if inside else 0.0) > best_o:
                     best, best_o = it, max(o, 0.3 if inside else 0.0)
+        if best is None:
+            best = self._unseen_own(person, box)
         return best
+
+    def _unseen_own(self, person, box):
+        """An item `person` holds that the hand model has not seen for follow.unseen_s (no
+        longer followed: follow._freeze), of the new object's size (x1/4 to x4): a pick by
+        them now is that object seen again, the one last seen most recently. Its way stopped
+        where it was last seen, so nothing of it is by the hand to tell (2026-12-06 11:00-11:03,
+        Camera 1: a man on the phone, each new look of it a new item, 144, 149, 151, 152)."""
+        def area(b):
+            return max(1.0, (b[2] - b[0]) * (b[3] - b[1]))
+        best = None
+        for it in person.open_items():
+            tr = self.follow.trail_of(it)
+            if tr is None or not tr.active or not tr.frozen:
+                continue
+            if box is not None and tr.held is not None and tr.held[3] is not None:
+                if not 0.25 <= area(box) / area(tr.held[3]) <= 4.0:
+                    continue
+            seen = tr.held[0] if tr.held is not None else -1e9
+            if best is None or seen > best[0]:
+                best = (seen, it)
+        if best is not None:
+            print(f"[item] #{person.tid}: a pick, and item {best[1].id} they hold not seen since "
+                  f"{best[0]:.1f}s: that object seen again")
+        return best[1] if best is not None else None
 
     def _just_put(self, person, pt, t_pick, box):
         """The trail of an item lying where the new pick is -> that trail, else

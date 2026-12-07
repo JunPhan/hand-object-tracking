@@ -485,7 +485,8 @@ def run_proposed(video, camera, out_dir, seconds, want_video):
     if want_video:
         cmd += ["--video", os.path.join(out_dir, "demo.mp4")]
     t0 = time.perf_counter()
-    subprocess.run(cmd + ["--", "--sync-models"], check=True, cwd=BACK)
+    # the settings the paper's de_xuat ran with (defaults since 2026-12-06: hands.min_held 2, follow.unseen_s 20)
+    subprocess.run(cmd + ["--", "--sync-models", "--set", "hands.min_held=1", "follow.unseen_s=0"], check=True, cwd=BACK)
     wall = time.perf_counter() - t0
     runs = sorted(glob.glob(os.path.join(out_dir, "cameras_*", "events.csv")), key=os.path.getmtime)
     shutil.copy(runs[-1], os.path.join(out_dir, "events.csv"))
