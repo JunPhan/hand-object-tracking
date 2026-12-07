@@ -43,3 +43,6 @@ docs/bao-cao/*.pdf
 *.aux
 *.synctex.gz
 docs/bao-cao/*_overleaf.zip
+
+# Thesis report (Word, SSRC, figures, scripts): kept on this machine only, not in the repo
+docs/bao-cao/
