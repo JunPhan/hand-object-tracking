@@ -428,6 +428,8 @@ def main():
     ok = lies_where_put(ok)
     ok = put_back_in_place(ok)
     ok = own_body_not_item(ok)
+    ok = late_pick_off_own_body(ok)
+    ok = moved_close_to_camera(ok)
     ok = still_picker_gets_id(ok)
     ok = box_stuck_on_background(ok)
     ok = put_down_before_leaving(ok)
@@ -899,6 +901,66 @@ def own_body_not_item(ok):
                            f"{hidden}); on the desk, held out past the shoulder, no skeleton -> a pick "
                            f"({desk}, {beside}, {unknown}); on the hair, collar, cuff -> no pick ({hair}, "
                            f"{collar}, {cuff}); a cup in the hand past the wrist -> a pick ({cup})")
+
+
+def late_pick_off_own_body(ok):
+    """2026-12-08 02:39, Camera Mobile: a man close to the camera held a box up in
+    front of his face, then lowered it: the hand model's pick was on his face (no
+    pick, rightly) and the hold that went on was dropped for good: the box was
+    never picked. A hold first seen on the holder's own body is a pick once a look
+    of it is off them; one let go on them (a face scratched) never is."""
+    class Feed:
+        def submit(self, t, img, scale=1.0, offset=(0, 0)):
+            pass
+
+        def take(self):
+            return []
+
+    tracker = item_tracker.ItemTracker(hands=Feed())
+    for i in range(5):
+        tracker.update(i / FPS, frame(False), [(1, person(face="front"), (40, 40, 160, 290))])
+    person_ = next(iter(tracker.people.values()))
+
+    def ev(kind, hold, t, box):
+        pt = None if box is None else ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        return tracker._hold_event(t, {"kind": kind, "key": id(person_), "hold": hold, "side": "right",
+                                       "t": t, "point": pt, "box": box})
+    face, desk = (92, 42, 110, 58), (160, 200, 180, 220)
+    on_face = ev("pick", 1, 1.0, face) + ev("hold", 1, 1.2, face)
+    lowered = ev("hold", 1, 1.6, desk)
+    tr = tracker.follow.trails[0] if tracker.follow.trails else None
+    late = kinds(lowered) == ["pick"] and on_face == [] and tr is not None and tr.origin is None
+    scratch = ev("pick", 2, 5.0, face) + ev("put", 2, 5.5, None) + ev("hold", 2, 6.0, desk)
+    stale = ev("pick", 3, 10.0, face) + ev("hold", 3, 80.0, desk)
+    good = late and scratch == [] and stale == [] and len(tracker.follow.trails) == 1
+    return check(ok, good, f"held up to the face, then lowered -> {kinds(lowered) or 'no pick'} (no origin: "
+                           f"{tr is not None and tr.origin is None}); a face scratched, let go there -> "
+                           f"{kinds(scratch) or 'no pick'}; on the face 70 s, then off -> {kinds(stale) or 'no pick'}")
+
+
+def moved_close_to_camera(ok):
+    """2026-12-08, Camera Mobile: a man close to the camera, his torso 400-580 px of
+    a 540 px picture; a box he held up moved 200 px and never counted as on the
+    move (move_min, 1 torso), so it never showed. Close up, a third of the
+    picture's height is enough; far off, a torso still is."""
+    from collections import deque
+    from types import SimpleNamespace
+    f = follow.Follower()
+    f.lab = np.zeros((540, 960, 3), np.float32)
+
+    def went(dx, torso):
+        tr = follow.Trail(SimpleNamespace(), SimpleNamespace(), path=[(0.0, 300.0, 200.0)],
+                          recent=deque(maxlen=1), t_start=0.0)
+        for i in range(1, 31):                 # 1 s there, then 2 s held still at the end
+            f._add(tr, 0.1 * i, 300.0 + dx * min(i, 10) / 10, 200.0, torso)
+        return tr.moved
+    close = went(200, 500.0)
+    close_small = not went(120, 500.0)
+    far = not went(80, 100.0) and went(130, 100.0)
+    good = close and close_small and far
+    return check(ok, good, f"torso 500 px of a 540 px picture: 200 px -> {'moved' if close else 'not moved'}, "
+                           f"120 px -> {'not moved' if close_small else 'moved'}; torso 100: 80 px not, "
+                           f"130 px moved -> {far}")
 
 
 def still_picker_gets_id(ok):

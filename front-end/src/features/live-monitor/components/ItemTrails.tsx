@@ -2,14 +2,14 @@ import type { ItemState, TrackedItem } from '../../../domain/types';
 import { itemNo } from '../../../domain/types';
 import { itemLooks } from '../../../domain/clips';
 
-// What the end marker of an item's way says: the state's own name, the same word as the
-// clip video (follow.draw) and the clip's Items row (ClipDetail), so one word means one thing.
+// What the end marker of an item's way says, in short Vietnamese: one word per state
+// (placed, gone...), the same words as the clip table (domain/clips clipSummary).
 const ENDED: Record<Exclude<ItemState, 'held'>, string> = {
-  placed: 'placed',
-  returned: 'returned',
-  paid: 'paid',
-  gone: 'gone',
-  lost: 'lost',
+  placed: 'đặt lại',
+  returned: 'trả lại',
+  paid: 'đã trả',
+  gone: 'mang ra',
+  lost: 'mất',
 };
 
 // The colour the server measured on the item's newest look, beside its words: a
@@ -17,13 +17,13 @@ const ENDED: Record<Exclude<ItemState, 'held'>, string> = {
 // item) or the camera's colours (Cameras → Picture colours).
 function Swatch({ it }: { it: TrackedItem }) {
   if (!it.swatch) return null;
-  const now = it.colourNow && it.colourNow !== it.colour ? ` (now ${it.colourNow})` : '';
+  const now = it.colourNow && it.colourNow !== it.colour ? ` (giờ ${it.colourNow})` : '';
   return (
     <>
       <span
         className="ml-1 inline-block h-2 w-2 border border-black align-middle"
         style={{ backgroundColor: it.swatch }}
-        title={`Measured on its newest look: ${it.swatch}${it.colourNow ? `, "${it.colourNow}"` : ''}`}
+        title={`Màu đo ở lần nhìn mới nhất: ${it.swatch}${it.colourNow ? `, "${it.colourNow}"` : ''}`}
       />
       {now}
     </>
@@ -77,19 +77,19 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
       {items.map((it) => {
         const [sx, sy] = it.path[0] ?? [0, 0];
         const now = it.path[it.path.length - 1];
-        const name = `item ${itemNo(it)}`;
+        const name = `Món ${itemNo(it)}`;
         // still in hand: who holds it, what the models guess it is (name, colour), where it came
         // from, and how sure the server is that it is an item at all
         const who = it.trackId !== null ? `#${it.trackId}` : '#…';
         const looks = itemLooks({ name: it.name, colour: it.colour }); // name: CLIP once put down; never the detector's guess
-        const holding = `${name} · ${who}${looks ? ` · ${looks}` : ''}${it.from ? ` · from ${it.from}` : ''}${it.certain ? '' : ' · unsure'}`;
+        const holding = `${name} · ${who}${looks ? ` · ${looks}` : ''}${it.from ? ` · từ ${it.from}` : ''}${it.certain ? '' : ' · chưa chắc'}`;
         // put down where nothing new lies (its box slid onto a wall, a chair, a person): where it
         // lies is not known; a hollow dot while its way shows, then nothing
         const unsure = it.state === 'placed' && !!it.placeUnsure;
         const ended = unsure
-          ? 'placed?'
+          ? 'đặt lại?'
           : it.state === 'placed' && it.settling
-            ? 'settling' // let go: the server still follows it; where it lies is final a moment later
+            ? 'đang đặt' // let go: the server still follows it; where it lies is final a moment later
             : it.endedIn
             ? `${ENDED[it.state as Exclude<ItemState, 'held'>]} (${it.endedIn})`
             : null;
@@ -97,7 +97,7 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
           <div key={it.id}>
             {it.path.length > 0 && (
               <span
-                title={it.from ? `Item ${itemNo(it)} came into this picture here, from ${it.from}` : `Item ${itemNo(it)} was taken from here`}
+                title={it.from ? `${name} vào hình ở đây, từ ${it.from}` : `${name} được lấy ở đây`}
                 className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
                 style={{ left: `${sx * 100}%`, top: `${sy * 100}%` }}
               >
@@ -108,14 +108,14 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
                 </svg>
                 {it.state === 'held' && (
                   <span className="absolute left-4 top-1/2 -translate-y-1/2 whitespace-nowrap bg-alarm px-1 text-[10px] font-bold text-black">
-                    {it.from ? `${name} came in here` : `${name} taken`}
+                    {it.from ? `${name} vào` : `${name} lấy`}
                   </span>
                 )}
               </span>
             )}
             {it.box && (
               <div
-                title={it.label ? `The detector's guess: ${it.label}` : undefined}
+                title={it.label ? `Model đoán: ${it.label}` : undefined}
                 className={`pointer-events-none absolute border ${GLIDE} ${it.state === 'held' ? 'border-amber' : 'border-ink'}`}
                 style={{
                   left: `${it.box[0] * 100}%`,

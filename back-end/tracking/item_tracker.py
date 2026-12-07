@@ -151,6 +151,10 @@ OWN_HEAD_W = 0.15        # ... the shoulders' width and this much more each side
 OWN_ARM_R = 0.08         # the forearm and the cuff: this close to the elbow-wrist line, short of the wrist
 OWN_ARM_U = 0.85         # ... (this share of the way from the elbow: a thing held by the wrist is not)
 OWN_SHARE = 0.6          # an object box this much on them is their own body or clothes
+OWN_LATE_S = 60.0        # a hold first seen on its holder's own body is a pick once a look of it is off
+                         # them, within this long (an item held up to the face, then lowered): until
+                         # 2026-12-08 that hold was dropped for good (a box held to the face of a man
+                         # close to the camera, then carried, was never picked)
 
 
 def _pixels_under(img, pts, draw, pad=4):
@@ -255,6 +259,7 @@ class ItemTracker:
         self.item_ids = item_ids
         self.events = deque(maxlen=EVENTS_KEPT)   # the newest events (dicts)
         self.blind = None       # uint8 mask of pixels the camera does not see (warp borders), or None
+        self.own_holds = {}     # hold id -> when its pick was seen on the holder's own body
 
     # ------------------------------------------------------------------
     def update(self, t, img_bgr, people, img_full=None):
@@ -463,7 +468,9 @@ class ItemTracker:
                 return []
             if _on_own_body(person, pt, ev["box"]):
                 print(f"[item] #{person.tid}: a hold on their own body (face, hair, collar, chest, cuff) at "
-                      f"({pt[0]:.0f}, {pt[1]:.0f}), not a pick")
+                      f"({pt[0]:.0f}, {pt[1]:.0f}), not a pick (yet: a look of it off them is)")
+                if hold is not None:
+                    self.own_holds[hold] = ev["t"]
                 return []
             own = self._held_by_self(person, pt, ev["t"], ev["box"])
             if own is not None:
@@ -502,13 +509,28 @@ class ItemTracker:
                       evidence=["hands23"], via_hands=True, hold_id=hold)
             person.items.append(it)
             tr = self.follow.start(t, person, it, float("inf"), person.torso)  # the way: the object's places only
-            self.follow.mark_origin(tr, ev["box"])     # to tell a touch from a pick, once the hand leaves
+            if not ev.get("late"):
+                # to tell a touch from a pick, once the hand leaves (a late pick is seen in
+                # the hand away from where it was taken: its place is not known)
+                self.follow.mark_origin(tr, ev["box"])
             self.follow.held_at(it, ev["t"], pt, ev["box"])
             return [self._event(t, "pick", person, item=it.id, hand=ev["side"],
                                 point=[round(pt[0], 1), round(pt[1], 1)], at=round(ev["t"], 2), by="hands23")]
         # hold / put: the item on that hold; one of no hold yet (carried in, handed over
         # by another camera's look) when none is. A hold that is no item (on their own
         # face, or never moved) says nothing of another hand's item
+        for h in [h for h, t0 in self.own_holds.items() if ev["t"] - t0 > OWN_LATE_S]:
+            del self.own_holds[h]                  # on them all along (a hand at the chin): no item
+        if hold is not None and hold in self.own_holds:
+            if ev["kind"] == "put":
+                del self.own_holds[hold]           # let go on them (a face scratched): no item
+                return []
+            if ev["kind"] != "hold" or pt is None or _on_own_body(person, pt, ev["box"]):
+                return []                          # still on them (an empty look: a flicker, or let go)
+            del self.own_holds[hold]
+            print(f"[item] #{person.tid}: the hold first seen on their own body is off them at "
+                  f"({pt[0]:.0f}, {pt[1]:.0f}): a pick")
+            return self._hold_event(t, {**ev, "kind": "pick", "late": True})
         if ev["kind"] == "empty":                   # only that hold's own item: an empty hand says
             followed = [i for i in followed if i.hold_id == hold]   # nothing of another hand's
         mine = ([i for i in followed if i.hold_id == hold] or [i for i in followed if i.hold_id is None]

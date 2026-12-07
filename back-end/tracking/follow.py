@@ -99,6 +99,10 @@ class Params:
                                 # five people typing and talking, a new number every few seconds, each
                                 # "picked" and "put down" on the same spot). Was 0.5: a mouse in use
                                 # (pushed about, never carried) went that far and was an item
+    move_max_frame: float = 0.3 # ... but at most this share of the picture's height: a person close to the
+                                # camera has a torso as tall as the picture (2026-12-08, Camera Mobile:
+                                # 400-580 px of 540), and a box held up there never went a torso, never
+                                # showed, and was dropped as never moved
     settle_reach: float = 0.4   # torso lengths the box may follow it from where it was let go ...
     settle_novel: float = 0.4   # ... and only while this share of the box is new to the slow background
     roll_motion: float = 0.2    # a box moving fast away from every hand is the item rolling / falling
@@ -1617,11 +1621,15 @@ class Follower:
             a = self.p.ease
             x, y = tr.smooth_at[0] + a * (x - tr.smooth_at[0]), tr.smooth_at[1] + a * (y - tr.smooth_at[1])
         tr.smooth_at = (x, y)
+        if not tr.moved and tr.path:     # judged on every point, not only those kept (step: close up,
+            need = self.p.move_min * torso   # a torso as tall as the picture keeps few)
+            if self.lab is not None and self.p.move_max_frame > 0:
+                need = min(need, self.p.move_max_frame * self.lab.shape[0])
+            if np.hypot(x - tr.path[0][1], y - tr.path[0][2]) > need:
+                tr.moved = True
         if tr.path and np.hypot(x - tr.path[-1][1], y - tr.path[-1][2]) < max(2.0, self.p.step * torso):
             return
         tr.path.append((t, x, y))
-        if not tr.moved and np.hypot(x - tr.path[0][1], y - tr.path[0][2]) > self.p.move_min * torso:
-            tr.moved = True
         if len(tr.path) > self.p.max_points:      # thin the older half, keep the start
             old, new = tr.path[1:len(tr.path) // 2], tr.path[len(tr.path) // 2:]
             tr.path = [tr.path[0], *old[::2], *new]
