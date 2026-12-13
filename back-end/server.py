@@ -631,7 +631,7 @@ def parse_args(argv=None):
                         "camera's picture is not followed there, one clip per camera")
     p.add_argument("--ablate", default="",
                    help="experiments: turn these rules off, comma-separated (tracking/knobs.py: "
-                        "vittrack, yoloe, dualbg, handstill, hysteresis, rejoin, ownbody)")
+                        "vittrack, yoloe, dualbg, handstill, hysteresis, rejoin, ownbody, overlap)")
     p.add_argument("--set", nargs="*", default=[], metavar="SECTION.NAME=VALUE",
                    help="experiments: change a threshold, e.g. hands.hold_on=0.6 follow.move_min=0.5 "
                         "item_tracker.REJOIN_S=5 (tracking/knobs.py)")

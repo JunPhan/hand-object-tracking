@@ -36,6 +36,7 @@ import numpy as np
 
 from pose import engine
 from tracking import knobs
+from tracking import overlap
 
 WORK_WIDTH = 640           # the tracker works on frames this wide at most
 
@@ -366,7 +367,8 @@ class SessionItems:
         gids = None
         if self.ids is not None:
             self._look(t, img, out["people"])
-            gids = self.ids.update(self.cam, t, {tid: box for tid, _, box in out["people"]}, self.looks)
+            points = {tid: overlap.anchor(kp, box, w, h) for tid, kp, box in out["people"]}   # the spot map
+            gids = self.ids.update(self.cam, t, {tid: box for tid, _, box in out["people"]}, self.looks, points)
             self.looks = {}
         events = self.tracker.update(t, small, people, img_full=img)
         if self.ids is not None:

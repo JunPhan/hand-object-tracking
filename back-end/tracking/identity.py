@@ -106,6 +106,12 @@ class Params:
                                 # brought an item on its way from another camera
     pair_pick_s: float = 5.0    # one item in hand in each of two cameras, picked this close in time ...
     pair_s: float = 1.5         # ... and both held together this long: one item, one person
+    pair_late_s: float = 3.0    # picked farther apart than pair_pick_s (one camera kept the item in hand
+                                # while the other lost it and picked it again, or saw the pick late):
+                                # still one item when the only item in hand in each camera, looking alike
+                                # (item_sim, the looks known), held together this long. 2026-12-08: a blue
+                                # box held 95 s in Camera 1 (#5558), picked 75 s later in Camera 2 (#5565):
+                                # two items, two people
     item_sim: float = 0.55      # ... looking at least this alike (item_similarity), when both looks known
     item_margin: float = 0.1    # ... and clearly more alike than any other pairing of them
     stale_s: float = 20.0       # an item "in hand" in a camera that has not seen the item itself this long
@@ -150,6 +156,11 @@ class Params:
     carry_s: float = 60.0
     decline_s: float = 10.0     # a camera that could not find an item it was handed: not again this soon
     hands: int = 2              # items one person can bring into a picture
+    spot_votes: int = 3         # tracking/overlap: a new track at the spot of one person in another camera's
+                                # picture this many frames in a row is that person (looks not clearly apart)
+    spot_fix_s: float = 2.0     # two ids at one spot in two cameras, or one id at two spots at once, this
+                                # long: made one id (merged, or the newer track takes the older one's id)
+    spot_apart_s: float = 3.0   # two ids at two spots of two cameras at one moment this long: two people
     debug: bool = False         # print every decision (who a new track is, and how close)       # an item carried out of every picture: its holder has this long to
                                 # show up in a camera with it, else its journey ends there
 
@@ -193,6 +204,10 @@ class Track:
     said_ghost: bool = False                        # --debug-identity said it is not a person
     assigned: float = 1e18                          # when it got its id (one id, one body: the first keeps it)
     vec: object = None                              # its newest look (one id, one body: who fits the id best)
+    pt: tuple | None = None                         # overlap.anchor: (x, y picture heights, good, keypoints)
+    spot: int | None = None                         # the person at its spot in another camera ...
+    spot_n: int = 0                                 # ... so many frames in a row (spot_votes)
+    banned: set = field(default_factory=set)        # ids it had and lost (the spots said wrong): not again
 
 
 @dataclass
@@ -234,6 +249,11 @@ class Registry:
         self.merged_items = {}      # item id -> the item id it became
         self.together = set()       # frozenset({gid, gid}) ever seen in one picture: two people
         self.renames = {}           # camera -> {old item id: new}, for that camera to apply
+        from tracking import overlap as overlap_mod
+        self.overlap = None if knobs.off("overlap") else overlap_mod.Overlap()   # spots across cameras
+        if self.overlap is not None:
+            self.overlap.names = self.names
+        self._spot = {}             # what the spots said -> (since, last seen): it must last (_lasting)
 
     # ------------------------------------------------------------ people
     def wants_look(self, cam, t, tids):
@@ -250,9 +270,10 @@ class Registry:
                     out[tid] = tr is not None and tr.gid is None and t - tr.first_seen > self.p.wait_s
             return out
 
-    def update(self, cam, t, boxes, looks):
+    def update(self, cam, t, boxes, looks, points=None):
         """One frame of a camera: boxes {tid: (x1, y1, x2, y2) px} seen now,
-        looks {tid: vector} that came back from the ReID model (any frame's).
+        looks {tid: vector} that came back from the ReID model (any frame's),
+        points {tid: overlap.anchor(...)} (where each stands, for the spot map).
         -> {tid: gid or None}."""
         p = self.p
         tids = list(boxes)
@@ -268,6 +289,8 @@ class Registry:
                     tr.moved = tr.off_frames >= p.ghost_frames
                 tr.now_box = tuple(map(float, box))
                 tr.last_seen = t
+                if points is not None:
+                    tr.pt = points.get(tid)
             for tid, v in looks.items():
                 tr = self.tracks.get((cam, tid))
                 if tr is None:
@@ -292,6 +315,15 @@ class Registry:
                                   f"{tr.first_seen - same.where[tr.cam][0]:.1f}s before, nobody else")
                         self._assign(tr, same, t)
                         continue
+                if tr.gid is None:
+                    there = self._spot_elsewhere(tr, t, now)
+                    if there is not None:    # standing where one person stands in another camera: them
+                        print(f"[identity] {self.names.get(cam, cam)} track {tr.tid}: #{there.gid}, "
+                              f"at their spot in another camera")
+                        self._assign(tr, there, t)
+                        continue
+                    if tr.spot_n and t - tr.first_seen < 2 * p.wait_s:
+                        continue             # someone at its spot in another camera: a few frames more
                 if tr.gid is None and not tr.looks and t - tr.first_seen > 3 * p.wait_s:
                     self._assign(tr, self._new_person(), t)     # never a clear look (always half hidden)
                 if tr.gid is not None or not tr.looks:
@@ -300,6 +332,7 @@ class Registry:
                     continue
                 self._decide(tr, t, now)
             self._one_body(cam, t, tids)
+            self._places(cam, t, tids)
             here = {}
             for tid in tids:
                 tr = self.tracks[(cam, tid)]
@@ -317,6 +350,204 @@ class Registry:
                         self.together.add(frozenset((a, b)))
             self._forget(t)
             return {tid: self.tracks[(cam, tid)].gid for tid in tids}
+
+    # ------------------------------------------------------------ spots (tracking/overlap)
+    def _others_now(self, cam, t):
+        """Other cameras' people at this moment, where the spot map can tell:
+        {camera: {tid: point}} (overlap.anchor's: keypoints too)."""
+        out = {}
+        if self.overlap is None:
+            return out
+        for c, (tc, people) in list(self.overlap.now.items()):
+            if c != cam and abs(t - tc) <= self.overlap.p.sync_s and self.overlap.trusted(cam, c):
+                out[c] = {tid: pt for tid, (_, pt, _) in people.items()}
+        return out
+
+    def _spot_elsewhere(self, tr, t, now):
+        """The one person standing at this track's spot in another camera's
+        picture, spot_votes frames in a row, not in this picture, looks not
+        clearly apart -> Person, or None."""
+        if self.overlap is None or tr.pt is None:
+            return None
+        found = set()
+        for c, theirs in self._others_now(tr.cam, t).items():
+            k = self.overlap.at_spot(tr.cam, tr.pt, c, theirs)
+            o = self.tracks.get((c, k)) if k is not None else None
+            if o is None:
+                continue
+            if o.gid is None:            # someone there, not decided yet: wait for them
+                found.add(None)
+                continue
+            if o.gid not in self.people or o.gid in tr.banned:
+                continue
+            person = self.people[o.gid]
+            if self._other_here(tr, person, now):
+                continue
+            if tr.looks and person.looks:
+                q = np.mean(tr.looks, axis=0)
+                q = q / (np.linalg.norm(q) + 1e-9)
+                if min(person.dist(q, cc, self.p.nearest) for cc in person.looks) > self.p.evidence_d:
+                    continue
+            found.add(person.gid)
+        if len(found) != 1:
+            tr.spot, tr.spot_n = None, 0
+            return None
+        gid = next(iter(found))          # None: someone not decided yet (spot_n counts the wait)
+        if gid == tr.spot and tr.spot_n:
+            tr.spot_n += 1
+        else:
+            tr.spot, tr.spot_n = gid, 1
+        if gid is None or tr.spot_n < self.p.spot_votes:
+            return None
+        return self.people[gid]
+
+    def _elsewhere_apart(self, tr, person, t):
+        """Is `person` in another camera's picture right now, at a spot that is
+        not this track's?"""
+        if self.overlap is None or tr.pt is None:
+            return False
+        for c, theirs in self._others_now(tr.cam, t).items():
+            tid = person.tracks.get(c)
+            o = self.tracks.get((c, tid))
+            if tid in theirs and o is not None and o.gid == person.gid:
+                if self.overlap.apart(tr.cam, tr.pt, c, theirs[tid]):
+                    return True
+        return False
+
+    def _holders_apart(self, ja, a, jb, b, t):
+        """Items in hand in cameras a and b: are their holders at two spots?"""
+        if self.overlap is None or ja.holder is None or jb.holder is None:
+            return False
+        ta, tb = self.tracks.get(ja.holder), self.tracks.get(jb.holder)
+        if ta is None or tb is None or ta.pt is None or tb.pt is None or ta.cam == tb.cam:
+            return False
+        if t - ta.last_seen > 0.5 or t - tb.last_seen > 0.5:
+            return False
+        return bool(self.overlap.apart(ta.cam, ta.pt, tb.cam, tb.pt))
+
+    def _lasting(self, key, t):
+        """How long the spots have said `key`, without a gap of a second."""
+        since, last = self._spot.get(key, (t, t))
+        if t - last > 1.0:
+            since = t
+        self._spot[key] = (since, t)
+        return t - since
+
+    def _places(self, cam, t, tids):
+        """This camera's people against the other cameras' at this moment, by
+        the spot map: the map learns from them; one person at one spot under
+        two ids becomes one id; one id at two spots is decided again; two ids
+        at two spots for a while are two people."""
+        ov = self.overlap
+        if ov is None:
+            return
+        mine = {tid: self.tracks[(cam, tid)] for tid in tids
+                if self.tracks[(cam, tid)].pt is not None
+                and (self.tracks[(cam, tid)].gid is not None or self.tracks[(cam, tid)].moved)}
+        for c, theirs in self._others_now(cam, t).items():
+            if not ov.confident(cam, c):
+                continue                 # the map not checked lately (a camera moving?): undo nothing
+            pts = {tid: tr.pt for tid, tr in mine.items()}
+            for tid, tr in list(mine.items()):
+                # one spot, the one person there in each picture, two ids
+                k = ov.at_spot(cam, tr.pt, c, theirs)
+                o = self.tracks.get((c, k)) if k is not None else None
+                if (o is not None and tr.gid is not None and o.gid is not None and o.gid != tr.gid
+                        and ov.at_spot(c, theirs[k], cam, pts) == tid):
+                    key = ("one", cam, tid, c, k, tr.gid, o.gid)
+                    if self._lasting(key, t) >= self.p.spot_fix_s:
+                        self._spot.pop(key, None)
+                        self._one_at_spot(tr, o, t)
+                if tr.gid is None:
+                    continue
+                # one id at two spots
+                k = self.people[tr.gid].tracks.get(c) if tr.gid in self.people else None
+                o = self.tracks.get((c, k))
+                if k in theirs and o is not None and o.gid == tr.gid and ov.apart(cam, tr.pt, c, theirs[k]):
+                    key = ("two", cam, tid, c, k, tr.gid)
+                    if self._lasting(key, t) >= self.p.spot_fix_s:
+                        self._spot.pop(key, None)
+                        newer = tr if tr.assigned >= o.assigned else o
+                        print(f"[identity] #{tr.gid} at two spots at once ({self.names.get(cam, cam)} and "
+                              f"{self.names.get(c, c)}): {self.names.get(newer.cam, newer.cam)} track "
+                              f"{newer.tid} decided again")
+                        self._undecide(newer, t)
+                        continue
+                # two ids at two spots: two people (never merged)
+                for k2, pt in theirs.items():
+                    o2 = self.tracks.get((c, k2))
+                    if o2 is None or o2.gid is None or o2.gid == tr.gid or not tr.pt[2]:
+                        continue
+                    pair = frozenset((tr.gid, o2.gid))
+                    if pair in self.together or not ov.apart(cam, tr.pt, c, pt):
+                        continue
+                    if self._lasting(("apart", pair), t) >= self.p.spot_apart_s:
+                        self.together.add(pair)
+        if len(self._spot) > 500:
+            self._spot = {k: v for k, v in self._spot.items() if t - v[1] <= 5.0}
+        ov.observe(cam, t, {tid: (tr.gid, tr.pt, bool(tr.pt[2])) for tid, tr in mine.items()})
+
+    def _one_at_spot(self, tr, o, t):
+        """Tracks tr and o of two cameras box one person (the same spot) under
+        two ids: one id. Never seen together: merged; else the newer track
+        takes the older one's id (or, that id on someone in its picture, is
+        decided again). The older id on someone else in the newer track's
+        picture, the newer id free in the older one's: the older track takes the
+        newer id (2026-12-08: #5498 on a man in Camera 1 and on the man across
+        the desk in Camera 2, where the first was #5691)."""
+        x, y = tr.gid, o.gid
+        where = f"{self.names.get(tr.cam, tr.cam)} and {self.names.get(o.cam, o.cam)}"
+        if self._could_be_one(x, y, t) and not self._apart_people(x, y):
+            keep, drop = min(x, y), max(x, y)
+            if self._merge(keep, drop):
+                print(f"[identity] #{drop} is #{keep}: one spot in {where}")
+                return
+        newer, older = (tr, o) if tr.assigned >= o.assigned else (o, tr)
+        if older.gid not in self.people or newer.gid not in self.people:
+            return
+        if not self._worn_by_other(older.gid, newer):
+            self._take(newer, older.gid, t, where)
+        elif not self._worn_by_other(newer.gid, older):
+            self._take(older, newer.gid, t, where)
+        else:
+            print(f"[identity] {self.names.get(newer.cam, newer.cam)} track {newer.tid} (#{newer.gid}) is at "
+                  f"#{older.gid}'s spot in {where}, both ids on someone else: decided again")
+            self._undecide(newer, t)
+
+    def _worn_by_other(self, gid, tr):
+        """Is id gid on another body in tr's picture now?"""
+        tid = self.people[gid].tracks.get(tr.cam)
+        other = self.tracks.get((tr.cam, tid)) if tid is not None else None
+        return (other is not None and other is not tr and other.gid == gid
+                and abs(tr.last_seen - other.last_seen) <= self.p.together_s)
+
+    def _take(self, tr, gid, t, where):
+        """Track tr goes by id gid from now on (the spot map says so)."""
+        print(f"[identity] {self.names.get(tr.cam, tr.cam)} track {tr.tid}: #{tr.gid} -> #{gid}, "
+              f"one spot in {where}")
+        for j in self.journeys.values():
+            if j.holder == (tr.cam, tr.tid):
+                j.gid = gid
+        prev = self.people.get(tr.gid)
+        if prev is not None and prev.tracks.get(tr.cam) == tr.tid:
+            del prev.tracks[tr.cam]
+        tr.gid, tr.assigned = gid, t
+        self.people[gid].tracks[tr.cam] = tr.tid
+
+    def _undecide(self, tr, t):
+        """Back to undecided (its id was wrong): decided again as a new track."""
+        for j in self.journeys.values():
+            if j.holder == (tr.cam, tr.tid) and j.gid == tr.gid:
+                j.gid = None
+        prev = self.people.get(tr.gid)
+        if prev is not None and prev.tracks.get(tr.cam) == tr.tid:
+            del prev.tracks[tr.cam]
+        if tr.gid is not None:
+            tr.banned.add(tr.gid)
+        tr.gid, tr.looks, tr.assigned = None, [], 1e18
+        tr.first_seen, tr.last_look = t, -1e9
+        tr.spot, tr.spot_n = None, 0
+        tr.moved = True                  # a person (it had an id), not a chair
 
     def _one_body(self, cam, t, tids):
         """One id, one body in a picture: tracks of this frame sharing an id
@@ -377,7 +608,9 @@ class Registry:
         if tid is None or tid not in now or tid == tr.tid:
             return False
         theirs = self.tracks.get((tr.cam, tid))
-        return not (theirs is not None and self._same_box(theirs.now_box, tr.now_box))
+        if theirs is None or theirs.gid != person.gid:
+            return False                 # that track goes by another id now
+        return not self._same_box(theirs.now_box, tr.now_box)
 
     def _crowd(self, cam, t):
         """People in a camera's picture now: its tracks seen this moment that are
@@ -432,7 +665,8 @@ class Registry:
         out = []
         for person in self.people.values():
             seen = person.where.get(tr.cam)
-            if seen is None or self._other_here(tr, person, now) or t - seen[0] > self.p.near_s:
+            if (seen is None or person.gid in tr.banned or self._other_here(tr, person, now)
+                    or t - seen[0] > self.p.near_s):
                 continue
             b = seen[1]
             h = max(1.0, b[3] - b[1], tr.box[3] - tr.box[1])
@@ -456,7 +690,7 @@ class Registry:
         fit = []
         for person in self.people.values():
             seen = person.where.get(tr.cam)
-            if seen is None or self._other_here(tr, person, now):
+            if seen is None or person.gid in tr.banned or self._other_here(tr, person, now):
                 continue
             if not 0.0 <= tr.first_seen - seen[0] <= self.p.place_s:
                 continue
@@ -498,10 +732,12 @@ class Registry:
         q = q / (np.linalg.norm(q) + 1e-9)
         dists = []
         for person in self.people.values():
-            if self._other_here(tr, person, now):
-                continue                 # in this picture already: someone else
+            if self._other_here(tr, person, now) or person.gid in tr.banned:
+                continue                 # in this picture already: someone else (or wrong before)
             if not person.looks:
                 continue                 # never seen clearly: nothing to compare with
+            if self._elsewhere_apart(tr, person, t):
+                continue                 # in another camera right now, at another spot: someone else
             d = min(person.dist(q, c, self.p.nearest) for c in person.looks)
             dists.append((d, person))
         dists.sort(key=lambda x: x[0])
@@ -770,6 +1006,9 @@ class Registry:
             meta = {"nextGid": self.next_gid, "nextItem": self.next_item, "people": people,
                     "together": [sorted(p) for p in self.together if all(g in self.people for g in p)],
                     "names": self.names}
+        if self.overlap is not None:     # the spot map's samples: learned again after a restart otherwise
+            ov, meta["overlap"] = self.overlap.arrays()
+            arrays.update(ov)
         arrays["meta"] = np.frombuffer(json.dumps(meta).encode("utf-8"), np.uint8)
         part = path + ".part.npz"
         np.savez_compressed(part, **arrays)
@@ -793,6 +1032,8 @@ class Registry:
                 self.people[q.gid] = q
             self.together = {frozenset(p) for p in meta.get("together", [])
                              if all(g in self.people for g in p) and len(p) == 2}
+            if self.overlap is not None and meta.get("overlap"):
+                self.overlap.restore(z, meta["overlap"])
             return len(self.people)
 
     def picked(self, cam, name, item_id, tid, t):
@@ -896,6 +1137,13 @@ class Registry:
                 continue
             if not (j.seen and tw.seen):
                 continue
+            ca = next((c for c, s in j.cams.items() if s == "held"), j.cam)
+            if self._holders_apart(j, ca, tw, tw.cam, t):
+                if self.p.debug:
+                    print(f"[identity] item {j.id} (#{j.gid}) and item {tw.id} (#{tw.gid}) picked at once, "
+                          f"but at two spots (overlap)")
+                j.twin = None
+                continue
             sim = self._item_sim(j, tw)
             if (j.gid is not None and tw.gid is not None and j.gid != tw.gid
                     and self._apart_people(j.gid, tw.gid) and (sim is None or sim < self.p.item_sure)):
@@ -973,15 +1221,23 @@ class Registry:
                     for jb in jb_all:
                         if ja is jb or ja.cams.get(b) == "held" or jb.cams.get(a) == "held":
                             continue
-                        if not (ja.seen and jb.seen and abs(ja.t_pick - jb.t_pick) <= self.p.pair_pick_s):
+                        if not (ja.seen and jb.seen):
                             continue
+                        late = abs(ja.t_pick - jb.t_pick) > self.p.pair_pick_s
                         sim = self._item_sim(ja, jb)
+                        if late and not (single and sim is not None and sim >= self.p.item_sim):
+                            self._say(ja, jb, a, b, "picked apart: " + (   # only one alike item in each
+                                "several items in hand" if not single else "no look of them yet"
+                                if sim is None else f"they look different ({sim:.2f})"))
+                            continue
                         why = None
                         if not (ja.gid is None or jb.gid is None or ja.gid == jb.gid):
                             if not self._could_be_one(ja.gid, jb.gid, t):
                                 why = "the holders were seen together"
                             elif self._apart_people(ja.gid, jb.gid) and (sim is None or sim < self.p.item_sure):
                                 why = "the holders look apart"
+                        if why is None and self._holders_apart(ja, a, jb, b, t):
+                            why = "held at two spots (overlap)"
                         if why is None and sim is None and not single:
                             why = "several items in hand, no look of them yet"
                         if why is None and sim is None and max(ja.crowd, jb.crowd) > 1:
@@ -991,10 +1247,10 @@ class Registry:
                         if why is not None:
                             self._say(ja, jb, a, b, why)
                             continue
-                        cands.append((-1.0 if sim is None else sim, a, b, ja, jb))
+                        cands.append((-1.0 if sim is None else sim, a, b, ja, jb, late))
         cands.sort(key=lambda c: -c[0])
         used, live = set(), set()
-        for sim, a, b, ja, jb in cands:
+        for sim, a, b, ja, jb, late in cands:
             if ja.id in used or jb.id in used:
                 continue
             # the best match of both, clearly (else: two alike items, wait)
@@ -1006,9 +1262,9 @@ class Registry:
             key = (min(ja.id, jb.id), max(ja.id, jb.id))
             live.add(key)
             since = self._pairs.setdefault(key, t)
-            if t - since < self.p.pair_s:
+            if t - since < (self.p.pair_late_s if late else self.p.pair_s):
                 continue
-            self._join_items(ja, jb, a, b, sim, "held at once", t)
+            self._join_items(ja, jb, a, b, sim, "held at once, picked apart" if late else "held at once", t)
             return                       # the journeys changed: the rest next frame
         for key in [k for k in self._pairs if k not in live]:
             del self._pairs[key]

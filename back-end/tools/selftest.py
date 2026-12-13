@@ -407,6 +407,8 @@ def main():
     ok = back_by_whom(ok)
     ok = repick(ok)
     ok = across_cameras(ok)
+    ok = picked_apart_held_at_once(ok)
+    ok = spots_across_cameras(ok)
     ok = stale_and_place(ok)
     ok = unseen_not_followed(ok)
     ok = one_id_one_body(ok)
@@ -2420,6 +2422,302 @@ def notifications(ok):
                            f"an item carried out -> once to each after the wait ({len(early)} before), with Correct / Wrong "
                            f"({len(gone)}), none for an item back in a hand meanwhile; the group "
                            f"silent and text only; Wrong pressed -> {reviews}; a stranger's press refused")
+
+
+def spots_across_cameras(ok):
+    """tracking/overlap: two cameras seeing part of a room in common (a 3D room, people as 17
+    keypoints, projected). The views' geometry is learned from people moving alike in both;
+    then a half-seen newcomer takes the id of the one at their spot in the other camera, two ids
+    swapped in one camera are made right, and a moved camera is learned again."""
+    from collections import deque
+    from tracking import overlap
+    rng = np.random.default_rng(23)
+    W, H = 1920, 1080
+    UP = np.array([0.0, 1.0, 0.0])
+    # COCO keypoints of a person standing at the origin: height, sideways (metres)
+    KH = np.array([1.62, 1.66, 1.66, 1.63, 1.63, 1.42, 1.42, 1.12, 1.12, 0.85, 0.85, 0.95, 0.95,
+                   0.52, 0.52, 0.08, 0.08])
+    KX = np.array([0, -.03, .03, -.08, .08, -.2, .2, -.25, .25, -.27, .27, -.12, .12, -.12, .12, -.12, .12])
+
+    def camera(pos, at):
+        pos, at = np.array(pos, float), np.array(at, float)
+        z = (at - pos) / np.linalg.norm(at - pos)
+        x = np.cross(UP, z)
+        x /= np.linalg.norm(x)
+        y = -np.cross(z, x)                  # down in the picture
+        return pos, np.stack([x, y, z])
+
+    P_CAM = camera((0.3, 2.8, 0.3), (5.0, 0.8, 4.0))        # two corners of the room, the views
+    Q_CAM = camera((8.0, 2.2, 7.0), (3.5, 0.8, 3.0))        # meeting in its middle
+    Q_MOVED = camera((0.5, 2.4, 7.0), (4.5, 0.8, 3.0))
+
+    def project(cam, at, sit=False):
+        """A person standing (or sitting) at floor point `at` (x, z) -> (keypoints px, box) or None."""
+        pos, R = cam
+        hgt = KH * (0.72 if sit else 1.0)
+        pts = np.stack([at[0] + KX, hgt, np.full(17, at[1])], axis=1)
+        c = (pts - pos) @ R.T
+        u = 1000 * c[:, 0] / c[:, 2] + W / 2
+        v = 1000 * c[:, 1] / c[:, 2] + H / 2
+        seen = (c[:, 2] > 0.5) & (u >= 0) & (u < W) & (v >= 0) & (v < H)
+        if seen.sum() < 8:
+            return None
+        kp = np.stack([u, v, np.where(seen, 0.9, 0.0)], axis=1)
+        return kp, (u[seen].min() - 20, v[seen].min() - 30, u[seen].max() + 20, v[seen].max() + 20)
+
+    def look(base, d=0.0):
+        v = base + rng.normal(0, 0.02, 512)
+        v /= np.linalg.norm(v)
+        if d:
+            r = rng.normal(0, 1, 512)
+            r -= (r @ v) * v
+            r /= np.linalg.norm(r)
+            v = (1 - d) * v + np.sqrt(1 - (1 - d) ** 2) * r
+        return v
+
+    bases = []
+    for _ in range(4):
+        b = rng.normal(0, 1, 512)
+        bases.append(b / np.linalg.norm(b))
+
+    def see(reg, cam_name, cam, t, people):
+        """people {tid: (floor point, look or None[, sitting])}: those the camera sees."""
+        boxes, looks, points = {}, {}, {}
+        for tid, spec in people.items():
+            got = project(cam, spec[0], len(spec) > 2 and spec[2])
+            if got is None:
+                continue
+            kp, box = got
+            boxes[tid], points[tid] = box, overlap.anchor(kp, box, W, H)
+            if spec[1] is not None:
+                looks[tid] = spec[1]
+        return reg.update(cam_name, t, boxes, looks, points)
+
+    def walk(k, phase=0.0, rate=1.0):
+        """A floor point of someone walking about the middle of the room, stopping and going."""
+        s = 0.35 * (k * 0.25 * rate) + 0.3 * np.sin(0.9 * k * 0.25 * rate + phase)
+        return (4.0 + 1.6 * np.sin(s * 1.3 + phase), 3.8 + 1.2 * np.sin(s * 0.8 + 1 + phase))
+
+    def pt_of(cam, at, sit=False):
+        kp, box = project(cam, at, sit)
+        return overlap.anchor(kp, box, W, H)
+
+    ids, t = identity.Registry(), 0.0
+    ids.overlap.p.fit_thread = False         # each fit done before the next frame (the server: a thread)
+    for k in range(240):                     # person 0 walks about the room for 60 s, seen by both
+        got_p = see(ids, "P", P_CAM, t, {1: (walk(k), look(bases[0]))})
+        got_q = see(ids, "Q", Q_CAM, t + 0.01, {1: (walk(k), look(bases[0], 0.05))})
+        t += 0.25
+    st = ids.overlap.status()["P|Q"]
+    ok = check(ok, st["trusted"] and got_p.get(1) is not None and got_p.get(1) == got_q.get(1),
+               f"views learned from one person walking about (#{got_p.get(1)} in both): {st}")
+
+    # learned without ids, the cameras seeing part of the room in common: two sitting in each,
+    # one walking about seen by both (ids differ, half seen in P), one walking where only P sees
+    # and one where only Q sees at the same time (not one person: they do not move alike)
+    reg = identity.Registry()
+    reg.overlap.p.fit_thread = False
+    tw = 0.0
+    for k in range(320):
+        pp = {31: ((3.2, 3.0), None, True), 32: ((5.2, 4.6), None, True),
+              1: (walk(k), look(bases[0], 0.5)), 5: (walk(k, phase=2.0, rate=1.7), None)}
+        qq = {41: ((4.4, 2.6), None, True), 42: ((3.0, 5.2), None, True),
+              1: (walk(k), look(bases[0])), 6: (walk(k, phase=4.0, rate=0.6), None)}
+        see(reg, "P", P_CAM, tw, pp)
+        see(reg, "Q", Q_CAM, tw + 0.01, qq)
+        tw += 0.25
+    st = reg.overlap.status()["P|Q"]
+    one = reg.overlap.distance("P", pt_of(P_CAM, (4.2, 3.5)), "Q", pt_of(Q_CAM, (4.2, 3.5)))
+    two = reg.overlap.distance("P", pt_of(P_CAM, (4.2, 3.5)), "Q", pt_of(Q_CAM, (3.4, 4.6)))
+    good = st["trusted"] and one is not None and one <= 1.0 and two is not None and two > reg.overlap.p.apart_k
+    ok = check(ok, good, f"learned from the one moving alike in both pictures, others walking where one "
+                         f"camera sees: {st}; one person {one and round(one, 2)} tolerances, two "
+                         f"{two and round(two, 1)}")
+
+    # moving alike is no proof: half the samples two people is still a map (far above what the
+    # samples shuffled fit by chance; the lab, 2026-12-09: 48% fit), none one person is not
+    def mixed(right_share, seed):
+        r = np.random.default_rng(seed)
+        pm = overlap.PairMap(overlap.Params(), say=lambda m: None)
+        for k in range(200):
+            at = (r.uniform(2.5, 5.5), r.uniform(2.5, 5.2))
+            other = at if r.random() < right_share else (r.uniform(2.5, 5.5), r.uniform(2.5, 5.2))
+            ka, kb = project(P_CAM, at), project(Q_CAM, other)
+            if ka is None or kb is None:
+                continue
+            ka = overlap.anchor(ka[0], ka[1], W, H)[3]
+            kb = overlap.anchor(kb[0], kb[1], W, H)[3]
+            pm.cells.setdefault(overlap._cell(overlap._centre(ka, 0.3), 8), deque(maxlen=40)).append(
+                (ka, kb, k * 0.5))
+            pm.last_t = k * 0.5
+        return pm
+    part = mixed(0.5, 1)
+    ok = check(ok, part.fit(), f"half the samples one person, the rest two -> a map "
+                               f"(fits {part.inliers:.0%}, shuffled {part._chance(part.samples()):.0%})")
+    ok = check(ok, not mixed(0.0, 2).fit(), "no sample one person -> no map")
+
+    # samples older than max_age_s before the newest: dropped (a day's samples are another view)
+    aged = overlap.PairMap(overlap.Params(), say=lambda m: None)
+    day = aged.p.max_age_s + 3600
+    for k in range(100):
+        at = (2.6 + 0.3 * (k % 10), 2.6 + 0.26 * (k // 10))
+        for cam_b, tk in ((Q_MOVED, 0.0), (Q_CAM, day + k)):
+            ka, kb = project(P_CAM, at), project(cam_b, at)
+            if ka is None or kb is None:
+                continue
+            ka = overlap.anchor(ka[0], ka[1], W, H)[3]
+            kb = overlap.anchor(kb[0], kb[1], W, H)[3]
+            aged.cells.setdefault(overlap._cell(overlap._centre(ka, 0.3), 8), deque(maxlen=40)).append(
+                (ka, kb, tk))
+    aged.last_t = day + 99
+    aged.fit()
+    left = aged.samples()
+    ok = check(ok, left and min(x[2] for x in left) >= day and aged.inliers > 0.9,
+               f"samples from {aged.p.max_age_s / 3600:.0f}+ h before the newest dropped: "
+               f"{len(left)} left, the map fits {aged.inliers:.0%}")
+
+    # a newcomer, clearly seen in Q (a new id), half seen in P (no look to go by): the id of Q's spot
+    spot = (4.4, 4.0)
+    for k in range(12):                      # walking in
+        wob = (spot[0] + 0.03 * k, spot[1])
+        see(ids, "Q", Q_CAM, t + 0.01, {7: (wob, look(bases[1]))})
+        got_p = see(ids, "P", P_CAM, t, {8: (wob, None)})
+        t += 0.25
+    ok = check(ok, got_p.get(8) is not None and got_p[8] == ids.gid("Q", 7),
+               f"half seen in P at the spot of #{ids.gid('Q', 7)} in Q -> #{got_p.get(8)}")
+
+    # two people in both; P's two ids swapped (a wrong link): made one id per spot again
+    a_at, b_at = (3.4, 3.4), (5.0, 4.6)
+    for k in range(12):
+        dx = 0.02 * (k % 3)
+        see(ids, "P", P_CAM, t, {11: ((a_at[0] + dx, a_at[1]), look(bases[2])),
+                                 12: ((b_at[0] + dx, b_at[1]), look(bases[3]))})
+        see(ids, "Q", Q_CAM, t + 0.01, {21: ((a_at[0] + dx, a_at[1]), look(bases[2], 0.05)),
+                                        22: ((b_at[0] + dx, b_at[1]), look(bases[3], 0.05))})
+        t += 0.25
+    before = (ids.gid("P", 11), ids.gid("P", 12), ids.gid("Q", 21), ids.gid("Q", 22))
+    with ids.lock:                           # the wrong link: P's tracks swap ids
+        ta, tb = ids.tracks[("P", 11)], ids.tracks[("P", 12)]
+        ta.gid, tb.gid = tb.gid, ta.gid
+        ta.assigned = tb.assigned = t
+    for k in range(20):
+        dx = 0.02 * (k % 3)
+        see(ids, "P", P_CAM, t, {11: ((a_at[0] + dx, a_at[1]), None), 12: ((b_at[0] + dx, b_at[1]), None)})
+        see(ids, "Q", Q_CAM, t + 0.01, {21: ((a_at[0] + dx, a_at[1]), None), 22: ((b_at[0] + dx, b_at[1]), None)})
+        t += 0.25
+    after = (ids.gid("P", 11), ids.gid("P", 12), ids.gid("Q", 21), ids.gid("Q", 22))
+    good = (before[0] == before[2] and before[1] == before[3] and before[0] != before[1]
+            and after[0] == after[2] and after[1] == after[3] and after[0] != after[1])
+    ok = check(ok, good, f"two ids swapped in P {before} -> one id per spot again {after}")
+
+    # 2026-12-08 (Camera 1 / Camera 2): X has #B in P and #A in Q, while #B in Q is Y across the desk,
+    # seen by Q only (so the map does not find someone at every check). Either track the newer:
+    # X goes by #A in both, Y keeps #B
+    xs, ys = (4.0, 3.6), (3.0, 5.0)
+    fixed = []
+    for n, newer in enumerate(("P", "Q")):
+        bx, by = rng.normal(0, 1, (2, 512))
+        bx, by = bx / np.linalg.norm(bx), by / np.linalg.norm(by)
+        px, qx, qy = 50 + 10 * n, 60 + 10 * n, 61 + 10 * n
+
+        def frame(k, looks):
+            d = 0.02 * (k % 3)
+            see(ids, "P", P_CAM, t, {px: ((xs[0] + d, xs[1]), look(bx) if looks else None)})
+            see(ids, "Q", Q_CAM, t + 0.01, {qx: ((xs[0] + d, xs[1]), look(bx, 0.1) if looks else None),
+                                            qy: ((ys[0] + d, ys[1]), look(by) if looks else None)})
+        for k in range(12):
+            frame(k, True)
+            t += 0.25
+        b_, a_ = ids.gid("P", px), ids.gid("Q", qy)
+        with ids.lock:                       # the wrong link
+            for key, g in ((("P", px), b_), (("Q", qy), b_), (("Q", qx), a_)):
+                ids.tracks[key].gid = g
+                ids.tracks[key].assigned = t + (0.1 if key[0] == newer else 0.0)
+                ids.people[g].tracks[key[0]] = key[1]
+        for k in range(40):
+            frame(k, k % 4 == 0)
+            t += 0.25
+        fixed.append((newer, ids.gid("P", px), ids.gid("Q", qx), ids.gid("Q", qy), a_, b_))
+    good = all(x_p == x_q == a_ and y_q == b_ for _, x_p, x_q, y_q, a_, b_ in fixed)
+    ok = check(ok, good, "an id on X in P and on Y in Q, X another id in Q, Y seen by Q only -> X one id, "
+               "Y keeps its own: " + "; ".join(f"{nw} newer: X #{x_p} / #{x_q}, Y #{y_q}"
+                                               for nw, x_p, x_q, y_q, _, _ in fixed))
+
+    # Q moved: people stop being on their lines, the views are learned again (person 0 walks again)
+    for k in range(400):
+        see(ids, "P", P_CAM, t, {1: (walk(k), look(bases[0]))})
+        see(ids, "Q", Q_MOVED, t + 0.01, {1: (walk(k), look(bases[0], 0.05))})
+        t += 0.25
+    st = ids.overlap.status()["P|Q"]
+    d = ids.overlap.distance("P", pt_of(P_CAM, (4.2, 3.5)), "Q", pt_of(Q_MOVED, (4.2, 3.5)))
+    d2 = ids.overlap.distance("P", pt_of(P_CAM, (4.2, 3.5)), "Q", pt_of(Q_MOVED, (3.2, 4.6)))
+    good = st["trusted"] and d is not None and d <= 1.0 and d2 is not None and d2 > ids.overlap.p.apart_k
+    ok = check(ok, good, f"Q moved: learned again ({st}), one person {d and round(d, 2)} tolerances, "
+                         f"two {d2 and round(d2, 1)}")
+    return ok
+
+
+def picked_apart_held_at_once(ok):
+    """2026-12-08: a box held 95 s in one camera (#5558) and picked 75 s later in the other, which
+    had lost it (#5565): one item, one person, when it is the only item in hand in each and the
+    two look alike; two items that look different stay two."""
+    rng = np.random.default_rng(11)
+    base = rng.normal(0, 1, 512)
+    base /= np.linalg.norm(base)
+
+    def view(d):                             # one person, seen d away from `base` (another camera)
+        r = rng.normal(0, 1, 512)
+        r -= (r @ base) * base
+        r /= np.linalg.norm(r)
+        return (1 - d) * base + np.sqrt(1 - (1 - d) ** 2) * r
+
+    def colours_of(main):
+        hs = np.full(72, 0.002, np.float32)
+        hs[main] = 1.0
+        v = np.full(identity.ITEM_V_BINS, 1.0, np.float32)
+        return np.concatenate([hs / hs.sum(), v / v.sum()])
+    box = (0, 0, 50, 150)
+    for hue_q, alike in ((40, True), (10, False)):
+        ids, t = identity.Registry(), 0.0
+        for k in range(8):                   # one person, first in P alone (walking in) ...
+            got_p = ids.update("P", t, {31: (10 * k, 0, 10 * k + 50, 150)}, {31: view(0.02)})
+            ids.update("Q", t, {}, {})
+            t += 0.5
+        for k in range(8):                   # ... then in Q alone, ~0.29 apart there (as #5558, #5565): two ids
+            ids.update("P", t, {}, {})
+            got_q = ids.update("Q", t, {41: (10 * k, 0, 10 * k + 50, 150)}, {41: view(0.50)})
+            t += 0.5
+        ids.update("P", t, {31: box}, {})
+        item_p = ids.new_item_id()
+        ids.picked("P", "Cam P", item_p, 31, t)
+        for _ in range(120):                 # held 60 s in P alone
+            ids.update("P", t, {31: box}, {})
+            ids.update("Q", t, {41: box}, {})
+            ids.item_look("P", item_p, colours_of(40))
+            ids.holding("P", t, {item_p: 31}, seen={item_p})
+            t += 0.5
+        item_q = ids.new_item_id()
+        ids.picked("Q", "Cam Q", item_q, 41, t)
+        renamed, k = {}, 0
+        while k < 12 and not renamed:        # then in hand in both, 6 s at most
+            ids.update("P", t, {31: box}, {})
+            ids.update("Q", t, {41: box}, {})
+            ids.item_look("Q", item_q, colours_of(hue_q))
+            ids.holding("P", t, {item_p: 31}, seen={item_p})
+            ids.holding("Q", t, {item_q: 41}, seen={item_q})
+            renamed.update(ids.renamed("Q"))
+            t += 0.5
+            k += 1
+        two = got_p[31] != got_q[41]
+        if alike:
+            good = two and renamed == {item_q: item_p} and ids.gid("Q", 41) == ids.gid("P", 31) and k >= 6
+            ok = check(ok, good, f"one item held 60 s in P (#{got_p[31]}), picked in Q (#{got_q[41]}), alike: "
+                                 f"one item {renamed} after {k * 0.5:.1f} s, one person #{ids.gid('Q', 41)}")
+        else:
+            good = two and not renamed and ids.gid("Q", 41) != ids.gid("P", 31)
+            ok = check(ok, good, f"... the items unlike: two items {sorted(ids.journeys)}, two people "
+                                 f"#{ids.gid('P', 31)} #{ids.gid('Q', 41)}")
+    return ok
 
 
 def across_cameras(ok):

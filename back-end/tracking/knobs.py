@@ -13,17 +13,19 @@ editing the code. Off by default: nothing set, the server behaves as always.
     hysteresis  one threshold (hold_on both ways) and no merge wait
     rejoin      a new track id never takes over the items of one just lost
     ownbody     no "the object is the holder's own face / chest / arm" filter
+    overlap     no camera-to-camera spot map (tracking/overlap): ids across cameras by looks
+                and events only, as before 2026-12-08
 
 --set SECTION.NAME=VALUE: SECTION is a Params dataclass (follow, hands,
-identity, models) or a tracking module (item_tracker, follow, following,
+identity, models, overlap) or a tracking module (item_tracker, follow, following,
 identity, hand_model) whose UPPERCASE constant is replaced.
 """
 
 import dataclasses
 import importlib
 
-RULES = ("vittrack", "yoloe", "dualbg", "handstill", "hysteresis", "rejoin", "ownbody")
-PARAMS = ("follow", "hands", "identity", "models")     # Params dataclasses, see apply()
+RULES = ("vittrack", "yoloe", "dualbg", "handstill", "hysteresis", "rejoin", "ownbody", "overlap")
+PARAMS = ("follow", "hands", "identity", "models", "overlap")     # Params dataclasses, see apply()
 
 OFF = set()
 SET = {}             # "section.name" -> raw string value
