@@ -43,6 +43,7 @@ when the hand model loses the item VitTrack goes on from a box that was
 right moments ago; YOLOE looks only when neither has it.
 """
 
+import math
 import time
 import unicodedata
 from collections import deque
@@ -83,6 +84,12 @@ class Params:
     box_on_hand: float = 0.8    # the box centre is the path only this close to the hand (torso
                                 # lengths); farther, the box and the hand disagree: follow the hand
     simplify: float = 0.06      # paths sent are simplified to this tolerance (torso lengths)
+    path_step: float = 0.5      # paths drawn: a new point only once the item went this far (torso lengths)
+                                # from the last one drawn, or stopped (path_dwell_s) somewhere new; an
+                                # item used on one spot (a mouse, a phone in hand) scribbled over the
+                                # picture (2026-12-14). 0: every point, as before
+    path_step_cap: float = 0.06 # ... at most this share of the picture height (a torso as tall as the picture)
+    path_dwell_s: float = 1.0   # ... stopped: within path_step/2 of a spot this long
     max_points: int = 600       # per path, oldest thinned out
     keep_s: float = 120.0       # an ended item is kept this long (where it ended: taken again there, it is
                                 # the same item) ...
@@ -1200,7 +1207,11 @@ class Follower:
                 waiting = t - tr.t_gone < self.p.reattach_s
                 still_box = tr.box is not None and tr.box_still is not None and t - tr.t_gone < self.p.gone_wait
                 last = getattr(tr.person, "box", None)
-                if last is not None and self.moving_frac(last) >= self.p.hidden_motion:
+                # the motion is theirs only if no one seen now stands there: someone else working
+                # at their seat kept the item held 3 min where no one held it (2026-12-14 15:12,
+                # Camera 1, item 18040 of #7187, #7175 typing where #7187 had sat)
+                if (last is not None and self.moving_frac(last) >= self.p.hidden_motion
+                        and not self._seat_taken(last, tr.person, seen)):
                     tr.t_moved = t
                 hidden = t - tr.t_moved < self.p.hidden_quiet_s and t - tr.t_gone < self.p.hidden_max_s
                 if not tr.spots and not waiting and not still_box and not hidden:
@@ -1259,6 +1270,20 @@ class Follower:
         return ended
 
     # ------------------------------------------------------------------ inside
+    def _seat_taken(self, box, person, seen):
+        """Someone seen now covers half of `box` (the lost `person`'s last box): the
+        motion there is theirs."""
+        area = max(1.0, (box[2] - box[0]) * (box[3] - box[1]))
+        for _, _, other in seen.values():
+            b = getattr(other, "box", None)
+            if other is person or b is None:
+                continue
+            w = min(box[2], b[2]) - max(box[0], b[0])
+            h = min(box[3], b[3]) - max(box[1], b[1])
+            if w > 0 and h > 0 and w * h >= 0.5 * area:
+                return True
+        return False
+
     def _freeze(self, t, tr):
         """Not seen by the hand model for unseen_s (nor since this camera started
         following it): no longer followed. Once, as it stops: its way cut back to
@@ -1730,6 +1755,9 @@ class Follower:
             if not tr.active and tr.t_end is not None and self.now - tr.t_end > self.p.path_keep_s:
                 pts = []                 # long ended: only where it lies
             last = pts[-1] if pts else None
+            if len(pts) > 2 and self.p.path_step > 0:   # back and forth on one spot: one point
+                pts = gate_path(pts, min(self.p.path_step * tr.torso, self.p.path_step_cap * h),
+                                self.p.path_dwell_s)
             if len(pts) > 2:             # drop wiggles smaller than the tolerance (Douglas-Peucker)
                 xy = np.float32([[x, y] for _, x, y in pts]).reshape(-1, 1, 2)
                 keep = cv2.approxPolyDP(xy, max(1.0, self.p.simplify * tr.torso), False).reshape(-1, 2)
@@ -1766,6 +1794,53 @@ class Follower:
                 "endedIn": getattr(tr.item, "ended_in", None),
             })
         return out
+
+
+def gate_path(pts, r, dwell_s):
+    """A path [(t, x, y)] as drawn. Its points come only as the item moves (Params.step),
+    so a stop is time between points. A point is drawn once the item went r from the
+    last one drawn, or where it stayed dwell_s (points within r/2 of the first, the
+    next one that long after it; where it was longest) at least r/3 from it: a short move ending in a
+    stop is drawn, a hand working on one spot is not. A point within r/2 of one drawn
+    before (not where it is) takes that one's place, so going back and forth between two
+    spots draws one line, not a scribble. The first and the last point stay."""
+    if r <= 0 or len(pts) < 3:
+        return pts
+    out = [pts[0]]
+    cur = (pts[0][1], pts[0][2])
+    spot = [pts[0]]                   # the points the item may be staying at
+
+    def put(t, x, y):
+        nonlocal cur
+        old = [q for q in out if (q[1], q[2]) != cur] or out
+        near = min(old, key=lambda q: (q[1] - x) ** 2 + (q[2] - y) ** 2)
+        if math.hypot(near[1] - x, near[2] - y) <= r / 2:
+            x, y = near[1], near[2]   # back where it was: the same point, the same line
+        if (x, y) != cur:
+            out.append((t, x, y))
+            cur = (x, y)
+
+    def left(t):                      # the item left the spot at t: did it stay there?
+        if spot and t - spot[0][0] >= dwell_s:
+            # where it was, by how long it was at each point (the time to the next one)
+            w = [max(b[0] - a[0], 1e-3) for a, b in zip(spot, spot[1:] + [(t, 0, 0)])]
+            x = sum(q[1] * k for q, k in zip(spot, w)) / sum(w)
+            y = sum(q[2] * k for q, k in zip(spot, w)) / sum(w)
+            if math.hypot(x - cur[0], y - cur[1]) >= r / 3:
+                put(spot[-1][0], x, y)
+
+    for t, x, y in pts[1:]:
+        if spot and (math.hypot(x - spot[0][1], y - spot[0][2]) > r / 2   # moved off the spot
+                     or t - spot[-1][0] >= dwell_s):                      # or stood still, then moved
+            left(t)
+            spot = []
+        if math.hypot(x - cur[0], y - cur[1]) >= r:
+            put(t, x, y)
+            spot = []
+        spot.append((t, x, y))
+    if (pts[-1][1], pts[-1][2]) != cur:
+        out.append(pts[-1])
+    return out
 
 
 def _ascii(text):

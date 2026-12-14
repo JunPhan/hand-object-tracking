@@ -208,6 +208,12 @@ class Track:
     spot: int | None = None                         # the person at its spot in another camera ...
     spot_n: int = 0                                 # ... so many frames in a row (spot_votes)
     banned: set = field(default_factory=set)        # ids it had and lost (the spots said wrong): not again
+    born: float | None = None                       # when the track started (first_seen is reset when it
+                                                    # is decided again; this never is)
+
+    def __post_init__(self):
+        if self.born is None:
+            self.born = self.first_seen
 
 
 @dataclass
@@ -823,6 +829,16 @@ class Registry:
                 if self.p.debug:
                     print(f"[identity] {self.names.get(cam, cam)} track {tid} not linked to #{old.gid}: "
                           f"track {old_tid} is still there")
+                return
+            both = old.last_seen - tr.born
+            if both > self.p.together_s and not self._same_box(old.now_box, tr.now_box):
+                # both tracks in the picture at once for a while, two bodies: the old one
+                # lost just now (half out of the picture), the new one a neighbour whose hand
+                # reached the item. Not one person (2026-12-14 14:47, Camera 2: the man at the
+                # edge lost, #7125 went to the man beside him in a white T-shirt, while
+                # Camera 1 still showed #7125 on the first)
+                print(f"[identity] {self.names.get(cam, cam)} track {tid} (#{tr.gid}) not linked to "
+                      f"#{old.gid}: both tracks were in the picture together for {both:.0f}s")
                 return
             if tr.gid is not None:
                 # decided apart already (the ReID model said someone else): the tracker's

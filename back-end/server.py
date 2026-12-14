@@ -620,6 +620,12 @@ def parse_args(argv=None):
                         "<data-dir>/positions/<day>.csv")
     p.add_argument("--item-path-keep", type=float, default=3.0,
                    help="seconds an item's way stays drawn after it was put down / carried out")
+    p.add_argument("--item-path-step", type=float, default=0.5,
+                   help="an item's way gets a new point only once the item went this far (torso "
+                        "lengths, at most 6%% of the picture height) or stopped somewhere new; moving it "
+                        "back and forth on one spot draws one line, not a scribble. 0: every point")
+    p.add_argument("--item-path-dwell", type=float, default=1.0,
+                   help="seconds an item stays on a spot to count as stopped there (--item-path-step)")
     p.add_argument("--item-label", default="Item moved", help="label of an item clip")
     p.add_argument("--reid-model", default="x0_25", choices=("x0_25", "x0_5", "x0_75", "x1_0"),
                    help="width of the ReID model (OSNet-AIN): x0_25 is the lightest, x1_0 tells people "

@@ -443,6 +443,7 @@ def main():
     ok = late_look_catches_up(ok)
     ok = huge_object_box_ignored(ok)
     ok = hand_moving_in_place(ok)
+    ok = path_drawn_in_steps(ok)
     ok = lying_item_taken_again(ok)
     ok = camera_tone(ok)
     ok = notifications(ok)
@@ -571,9 +572,44 @@ def unseen_not_followed(ok):
     other = pick((200, 100, 300, 260)) if person_ is not None else None   # 40 times the area
     n_other = len(tracker.follow.trails)
     good = frozen and same == [] and n_same == 1 and kinds(other or []) == ["pick"] and n_other == 2
-    return check(ok, good, f"held, unseen 22 s (not followed), then a pick by the holder of its size -> "
-                           f"{'that item' if same == [] and n_same == 1 else f'{n_same} items'}; "
-                           f"of 40x its area -> {'a new item' if n_other == 2 else f'{n_other} items'}")
+    ok = check(ok, good, f"held, unseen 22 s (not followed), then a pick by the holder of its size -> "
+                         f"{'that item' if same == [] and n_same == 1 else f'{n_same} items'}; "
+                         f"of 40x its area -> {'a new item' if n_other == 2 else f'{n_other} items'}")
+
+    # 2026-12-14 15:12, Camera 1: the holder of an item no longer followed left; someone
+    # else, seen, worked where they had sat, so their last box kept moving (hidden_motion)
+    # and the item stayed held there 3 min (hidden_max_s). That motion is not theirs: it ends
+    class Quiet(Feed):
+        def submit(self, t, img, scale=1.0, offset=(0, 0)):
+            self.due.append((t, []) if t > 25.0 else (t, None))
+            if self.due[-1][1] is None:
+                self.due.pop()
+                super().submit(t, img, scale, offset)
+
+    tracker = item_tracker.ItemTracker(hands=Quiet())
+    tracker.follow.p.move_min = 0.0
+    other = person(wrist_r=(110, 260), elbow_r=(100, 220))      # beside them all along, tracked
+    beside = (60, 60, 260, 290)
+    t = 0.0
+    while t < 25.0:
+        x = hand_x(t)
+        kp = person(wrist_r=(x, 200), elbow_r=(x - 40, 170))
+        tracker.update(t, frame(False), [(1, kp, (x - 100, 40, x + 60, 290)), (2, other, beside)])
+        t += 1 / FPS
+    tr = tracker.follow.trails[0] if tracker.follow.trails else None
+    frozen = tr is not None and tr.frozen and tr.person.tid == 1
+    events, ended_at = [], None
+    for k in range(int(30 * FPS)):              # they are gone; the one beside works there, moving
+        img = frame(False)
+        img[95:205] = np.roll(img[95:205], 8 if (k // 4) % 2 else -8, axis=1)
+        events += tracker.update(t, img, [(2, other, beside)])
+        if ended_at is None and tr is not None and not tr.active:
+            ended_at = t - 25.0
+        t += 1 / FPS
+    good = frozen and ended_at is not None and ended_at < 28.0     # lost ~3 s + hidden_quiet_s, not hidden_max_s
+    return check(ok, good, f"not followed, its holder gone, someone else seen moving at their seat -> ended after "
+                           f"{'never' if ended_at is None else f'{ended_at:.1f} s'} "
+                           f"({sorted(set(kinds(events)))}, {None if tr is None else tr.state})")
 
 
 def stale_and_place(ok):
@@ -1410,6 +1446,39 @@ def hand_moving_in_place(ok):
                            f"dropped everywhere ({gone})")
 
 
+def path_drawn_in_steps(ok):
+    """follow.gate_path: an item used on one spot (a mouse: back and forth), then
+    carried, put back and forth between two spots, moved a little and left there,
+    carried on: a few points, not a scribble; the short move and the stop are drawn
+    (14/12: a mouse in use filled the picture with lines). Path points come only as
+    the item moves, so the stops are gaps in time."""
+    pts, t = [(0.0, 100.0, 100.0)], 0.0
+    for k in range(40):                        # 4 s on one spot, 10 px back and forth
+        t += 0.1
+        pts.append((t, 100.0 + 10 * ((k + 1) % 2), 100.0))
+    for x in range(110, 230, 10):              # carried 120 px
+        t += 0.05
+        pts.append((t, float(x), 100.0))
+    for k in range(6):                         # back and forth 220 <-> 270
+        t += 0.3
+        pts.append((t, 270.0 if k % 2 == 0 else 220.0, 100.0))
+    t += 2.0                                   # still 2 s at 220, then a short move (18 px)
+    pts += [(t, 229.0, 100.0), (t + 0.1, 238.0, 100.0)]
+    t += 2.1                                   # still 2 s there, then carried on
+    for x in range(248, 420, 10):
+        pts.append((t, float(x), 100.0))
+        t += 0.05
+    r = 40.0
+    got = follow.gate_path(pts, r, 1.0)
+    xs = [round(x) for _, x, _ in got]
+    off = follow.gate_path(pts, 0.0, 1.0)
+    spots = sorted(set(xs))                    # back and forth: the same points again, one line
+    good = (got[0] == pts[0] and got[-1] == pts[-1] and len(spots) <= 10 and any(236 <= x <= 238 for x in xs)
+            and not any(100 < x < 140 for x in xs) and off == pts)
+    return check(ok, good, f"a way drawn in steps of {r:.0f} px: {len(pts)} points -> {len(spots)} spots, x {xs}; "
+                           f"step 0 keeps all {len(off)}")
+
+
 def lying_item_taken_again(ok):
     """2026-11-30 15:35: a mouse moved about by #1549 became items 591, 593,
     594, 596, 597, 598, a new number for every grip on it (the re-pick rule
@@ -2122,6 +2191,28 @@ def one_id_one_body(ok):
     ok = check(ok, good, f"two people in one picture: a handover link (track 2 stays #{linked}), a merge "
                          f"({'refused' if merged is False else 'done'}), two boxes under #{a} -> #{got[1]} keeps it, "
                          f"the other decided again: #{got2[2]}")
+
+    # 2026-12-14 14:47, Camera 2: the man at the picture's edge lost, the hand of the man beside
+    # him (tracked all along) at his item: a handover, and #7125 went to the neighbour. Two
+    # tracks in the picture together for long are two people, however the first was lost
+    w, t = identity.Registry(), 0.0
+    for _ in range(6):
+        got = w.update("W", t, {1: left, 2: right}, {1: look(bases[0]), 2: look(bases[1])})
+        t += 0.5
+    edge, side = got[1], got[2]
+    for _ in range(4):                       # the man at the edge lost (out of the picture) 2 s
+        w.update("W", t, {2: right}, {})
+        t += 0.5
+    w.link("W", 2, 1)
+    got = w.update("W", t, {2: right}, {})
+    # the man back under a new track id, started after the old one was lost: still linked
+    w.update("W", t, {2: right, 7: left}, {})
+    t += 0.5
+    w.link("W", 7, 1)
+    rejoined = w.update("W", t, {2: right, 7: left}, {})[7]
+    ok = check(ok, got[2] == side and rejoined == edge,
+               f"a neighbour tracked all along takes over the lost man's item: stays #{got[2]} (not "
+               f"#{edge}); the man back under a new track id: #{rejoined}")
 
     # someone walks in front of a seated person: the seated one's track is lost, a new track starts
     # there while the walker's box covers the place -> not the seated person by place alone

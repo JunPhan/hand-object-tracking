@@ -50,6 +50,8 @@ Khi chạy kiểu server (luồng nền), món xuất hiện khoảng 1 s sau l�
 
 Đường của món đã xong hiện thêm 3 s (`--item-path-keep`), sau đó chỉ còn chấm có số món, giữ trong `--item-keep` s.
 
+Đường vẽ chỉ thêm điểm khi món đi đủ xa (`--item-path-step`, mặc định 0,5 chiều dài thân, tối đa 6% chiều cao khung) hoặc dừng ở chỗ mới ít nhất `--item-path-dwell` s (mặc định 1 s). Món dùng tại chỗ (chuột, điện thoại trên tay) không còn vẽ thành một đám nét rối; đưa qua lại giữa hai chỗ vẽ chồng lên một đoạn. `--item-path-step 0` vẽ mọi điểm như trước. Chỉ đổi phần vẽ: đường đi đầy đủ vẫn được giữ để tính lấy/đặt.
+
 **Cài đặt** (không commit, nằm trong `third_party/`; làm cho từng venv chạy server):
 
 - detectron2 build từ `third_party/detectron2`:

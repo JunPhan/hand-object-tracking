@@ -11,6 +11,8 @@ every run), then tools/score.py; a run already done is not run again.
     python tools/ssrc_experiments.py data/experiments/ssrc.json summary      (the table of all done)
     ... --one-camera     every run with --no-cross-camera (no ReID, no ids across
                          cameras: the paper's single-camera system), out to ssrc_<name>_motcam/
+    ... --current        the server's settings as they are now, not PAPER_SET (the code as
+                         it is, re-measured), out to ssrc_<name>_current/
 
 The manifest (paths from back-end/):
 
@@ -90,6 +92,7 @@ def events_of(config, tn):
 
 
 ONE_CAMERA = False   # --one-camera: every run with --no-cross-camera
+CURRENT = False      # --current: no PAPER_SET
 
 
 # the settings the paper's numbers were run with, where the server's defaults changed since
@@ -111,7 +114,8 @@ def pin_paper(server):
 def run(manifest, config, server, tn):
     if ONE_CAMERA and "--no-cross-camera" not in server:
         server = [*server, "--no-cross-camera"]
-    server = pin_paper(server)
+    if not CURRENT:
+        server = pin_paper(server)
     if events_of(config, tn):
         return
     m = manifest[tn]
@@ -199,11 +203,13 @@ def main():
     ap.add_argument("--only", nargs="*", help="only these scenarios (TN1 ...)")
     ap.add_argument("--one-camera", action="store_true",
                     help="every run with --no-cross-camera (no ReID); out to ssrc_<name>_motcam/")
+    ap.add_argument("--current", action="store_true",
+                    help="the server's settings as they are now, without PAPER_SET; out to ssrc_<name>_current/")
     a = ap.parse_args()
-    global OUT, ONE_CAMERA
-    ONE_CAMERA = a.one_camera
+    global OUT, ONE_CAMERA, CURRENT
+    ONE_CAMERA, CURRENT = a.one_camera, a.current
     OUT = os.path.join(HERE, "out", "ssrc_" + os.path.splitext(os.path.basename(a.manifest))[0]
-                       + ("_motcam" if a.one_camera else ""))
+                       + ("_motcam" if a.one_camera else "") + ("_current" if a.current else ""))
     with open(a.manifest, encoding="utf-8") as f:
         manifest = json.load(f)
     for tn, m in manifest.items():

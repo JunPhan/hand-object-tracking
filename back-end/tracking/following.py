@@ -328,6 +328,8 @@ class SessionItems:
         self.look_job = None                     # the camera's look being computed (one at a time)
         follow = _tracker.follow.Params(keep_s=getattr(cfg, "item_keep", 120.0),
                                         path_keep_s=getattr(cfg, "item_path_keep", 3.0),
+                                        path_step=getattr(cfg, "item_path_step", 0.5),
+                                        path_dwell_s=getattr(cfg, "item_path_dwell", 1.0),
                                         find_async=not knobs.SYNC)
         vision = None
         if getattr(cfg, "item_models", True):    # YOLOE + VitTrack (tracking/item_models)
