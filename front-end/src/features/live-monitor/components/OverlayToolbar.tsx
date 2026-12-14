@@ -1,4 +1,4 @@
-import type { OverlayPrefs, PathLayer, PeopleLayer } from '../overlayPrefs';
+import type { LabelLayer, OverlayPrefs, PathLayer, PeopleLayer } from '../overlayPrefs';
 import type { WallLayout, WallPrefs } from '../wallPrefs';
 import { CAMERA_DRAG_TYPE } from '../wallPrefs';
 
@@ -43,6 +43,10 @@ const PATHS: [PathLayer, string][] = [
   ['moving', 'Moving'],
   ['off', 'Off'],
 ];
+const LABELS: [LabelLayer, string][] = [
+  ['full', 'Full'],
+  ['id', 'ID'],
+];
 const LAYOUTS: [WallLayout, string][] = [
   ['auto', 'Auto'],
   ['1', '1'],
@@ -75,6 +79,7 @@ export function OverlayToolbar({
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-4 py-1.5 text-[10px] text-dim">
       <Choice label="People" value={prefs.people} options={PEOPLE} onChange={(people) => onChange({ people })} />
       <Choice label="Item paths" value={prefs.paths} options={PATHS} onChange={(paths) => onChange({ paths })} />
+      <Choice label="Item labels" value={prefs.labels} options={LABELS} onChange={(labels) => onChange({ labels })} />
       {wall && onWallChange && (
         <>
           <Choice label="Layout" value={wall.layout} options={LAYOUTS} onChange={(layout) => onWallChange({ layout })} />

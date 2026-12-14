@@ -52,7 +52,8 @@ export function PeopleOverlay({ boxes, skeleton = true }: { boxes?: DetectionBox
             height: `${(box.y2 - box.y1) * 100}%`,
           }}
         >
-          <span className="absolute -top-5 left-0 whitespace-nowrap bg-ink px-1 text-[10px] font-bold text-black">
+          {/* small type, like the items' labels: a crowded picture's labels covered the people */}
+          <span className="absolute -top-3 left-0 whitespace-nowrap bg-ink px-0.5 text-[8px] leading-tight font-bold text-black">
             {box.trackId !== null ? `#${box.trackId}` : '#…'}
           </span>
           {skeleton &&

@@ -21,7 +21,7 @@ function Swatch({ it }: { it: TrackedItem }) {
   return (
     <>
       <span
-        className="ml-1 inline-block h-2 w-2 border border-black align-middle"
+        className="ml-0.5 inline-block h-1.5 w-1.5 border border-black align-middle"
         style={{ backgroundColor: it.swatch }}
         title={`Màu đo ở lần nhìn mới nhất: ${it.swatch}${it.colourNow ? `, "${it.colourNow}"` : ''}`}
       />
@@ -39,8 +39,14 @@ function Swatch({ it }: { it: TrackedItem }) {
 // box and dot glide between two analysed frames (GLIDE) instead of jumping; none with
 // reduced motion.
 const GLIDE = 'transition-[left,top,width,height] duration-150 ease-linear motion-reduce:transition-none';
-export function ItemTrails({ items }: { items?: TrackedItem[] }) {
+// Labels in small type (8px), whatever they say: a crowded picture's labels covered the
+// people (2026-12-14). idOnly (View → Item labels: ID): each label is the item's number
+// only, and the pick ring has none.
+const TAG = 'whitespace-nowrap px-0.5 text-[8px] leading-tight font-bold text-black';
+export function ItemTrails({ items, idOnly = false }: { items?: TrackedItem[]; idOnly?: boolean }) {
   if (!items?.length) return null;
+  const tag = TAG;
+  const above = '-top-3';
   return (
     <>
       <svg viewBox="0 0 1 1" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full">
@@ -82,7 +88,9 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
         // from, and how sure the server is that it is an item at all
         const who = it.trackId !== null ? `#${it.trackId}` : '#…';
         const looks = itemLooks({ name: it.name, colour: it.colour }); // name: CLIP once put down; never the detector's guess
-        const holding = `${name} · ${who}${looks ? ` · ${looks}` : ''}${it.from ? ` · từ ${it.from}` : ''}${it.certain ? '' : ' · chưa chắc'}`;
+        const holding = idOnly
+          ? `${itemNo(it)}`
+          : `${name} · ${who}${looks ? ` · ${looks}` : ''}${it.from ? ` · từ ${it.from}` : ''}${it.certain ? '' : ' · chưa chắc'}`;
         // put down where nothing new lies (its box slid onto a wall, a chair, a person): where it
         // lies is not known; a hollow dot while its way shows, then nothing
         const unsure = it.state === 'placed' && !!it.placeUnsure;
@@ -106,8 +114,8 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
                   <circle cx="6" cy="6" r="5" fill="none" stroke="currentColor" strokeWidth="1.25" />
                   <path d="M3.5 3.5 8.5 8.5 M3.5 8.5 8.5 3.5" stroke="currentColor" strokeWidth="1.25" />
                 </svg>
-                {it.state === 'held' && (
-                  <span className="absolute left-4 top-1/2 -translate-y-1/2 whitespace-nowrap bg-alarm px-1 text-[10px] font-bold text-black">
+                {it.state === 'held' && !idOnly && (
+                  <span className={`absolute left-3 top-1/2 -translate-y-1/2 bg-alarm ${tag}`}>
                     {it.from ? `${name} vào` : `${name} lấy`}
                   </span>
                 )}
@@ -125,9 +133,9 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
                 }}
               >
                 {it.state === 'held' && (
-                  <span className="absolute -top-4 left-0 whitespace-nowrap bg-amber px-1 text-[10px] font-bold text-black">
+                  <span className={`absolute ${above} left-0 bg-amber ${tag}`}>
                     {holding}
-                    <Swatch it={it} />
+                    {!idOnly && <Swatch it={it} />}
                   </span>
                 )}
               </div>
@@ -137,9 +145,9 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
                 className={`pointer-events-none absolute h-[5cqmin] w-[5cqmin] -translate-x-1/2 -translate-y-1/2 border border-amber ${GLIDE}`}
                 style={{ left: `${now[0] * 100}%`, top: `${now[1] * 100}%` }}
               >
-                <span className="absolute -top-4 left-0 whitespace-nowrap bg-amber px-1 text-[10px] font-bold text-black">
+                <span className={`absolute ${above} left-0 bg-amber ${tag}`}>
                   {holding}
-                  <Swatch it={it} />
+                  {!idOnly && <Swatch it={it} />}
                 </span>
               </div>
             )}
@@ -161,11 +169,11 @@ export function ItemTrails({ items }: { items?: TrackedItem[] }) {
                 {/* the server drops a long-ended item's way: then only its number, the rest on hover */}
                 <span
                   title={`${name} · ${ended ?? ENDED[it.state]}`}
-                  className={`absolute left-4 top-1/2 -translate-y-1/2 whitespace-nowrap px-1 text-[10px] font-bold text-black ${
+                  className={`absolute left-3 top-1/2 -translate-y-1/2 ${tag} ${
                     it.state === 'placed' ? 'bg-placed' : 'bg-ink'
                   }`}
                 >
-                  {it.path.length > 0 ? `${name} · ${ended ?? ENDED[it.state]}` : `${itemNo(it)}`}
+                  {it.path.length > 0 && !idOnly ? `${name} · ${ended ?? ENDED[it.state]}` : `${itemNo(it)}`}
                 </span>
               </div>
             )}

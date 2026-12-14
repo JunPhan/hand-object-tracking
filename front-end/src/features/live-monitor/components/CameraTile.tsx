@@ -86,6 +86,7 @@ export function CameraTile({
           {showPicture && overlay.paths !== 'off' && (
             <ItemTrails
               items={overlay.paths === 'moving' ? frame.items.filter((it) => it.state === 'held') : frame.items}
+              idOnly={overlay.labels === 'id'}
             />
           )}
         </div>
