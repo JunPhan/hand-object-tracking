@@ -452,6 +452,9 @@ def main():
     ok = one_body_two_boxes(ok)
     ok = item_colours(ok)
     ok = clip_cleanup(ok)
+    ok = faces_blurred(ok)
+    ok = clip_blurred_for_telegram(ok)
+    ok = clip_access_log(ok)
     raise SystemExit(0 if ok else 1)
 
 
@@ -3062,6 +3065,119 @@ def across_cameras(ok):
     ok = check(ok, good, f"carried in from Cam A -> followed as item 41 from the hand ({kinds(ev)}); "
                          f"put down in Cam B -> ended here ({kinds(end)})")
     return ok
+
+
+def faces_blurred(ok):
+    """nvr/privacy: head boxes from the pose keypoints (face seen, seen from behind, no keypoint at all),
+    and the blur changes the picture inside them only."""
+    from nvr import privacy
+
+    def box(kp, x1=60, y1=40, x2=140, y2=295):
+        return {"x1": x1 / W, "y1": y1 / H, "x2": x2 / W, "y2": y2 / H,
+                "keypoints": [[x / W, y / H, c] for x, y, c in kp.tolist()]}
+
+    front = privacy.faces_of([box(person(face="front"))], W, H)
+    back = person()
+    back[:5] = 0                                     # face hidden: shoulders only
+    behind = privacy.faces_of([box(back)], W, H)
+    none = privacy.faces_of([box(np.zeros((17, 3), np.float32))], W, H)
+
+    def holds(r, x, y):
+        return r[0] * W <= x <= r[2] * W and r[1] * H <= y <= r[3] * H
+
+    good = (len(front) == 1 and all(holds(front[0], x, y) for x, y in ((100, 60), (82, 58), (118, 58)))
+            and len(behind) == 1 and behind[0][3] * H <= 105 and holds(behind[0], 100, 70)
+            and len(none) == 1 and holds(none[0], 100, 50))
+    img = frame()
+    before = img.copy()
+    privacy.blur(img, front)
+    x1, y1, x2, y2 = (int(front[0][0] * W), int(front[0][1] * H), int(front[0][2] * W) + 1, int(front[0][3] * H) + 1)
+    inside = np.abs(img[y1:y2, x1:x2].astype(int) - before[y1:y2, x1:x2]).mean()
+    outside = img.copy()
+    outside[y1:y2, x1:x2] = before[y1:y2, x1:x2]
+    good = good and inside > 0.5 and np.array_equal(outside, before)
+    return check(ok, good, f"head boxes: face seen {front}, from behind {behind}, no keypoint {none}; "
+                           f"the blur changes {inside:.1f} levels inside, nothing outside")
+
+
+def clip_blurred_for_telegram(ok):
+    """A clip is written with where the faces are (<clip>.faces.json); the copy for Telegram is blurred
+    there and nowhere else, a frame with no faces known is blurred whole; a clip without its faces file
+    gives no copy; deleting the clip removes the faces file too."""
+    import tempfile
+
+    import cv2
+
+    from nvr import privacy
+    from nvr.cameras import encode_segments
+    from nvr.store import ClipStore
+
+    face = [0.40, 0.20, 0.60, 0.50]
+    frames = []
+    for k in range(30):                                # 2 s at 15 fps; the second second: faces not known
+        yy, xx = np.mgrid[0:H, 0:W]
+        img = np.where(((yy // 6 + xx // 6 + k // 8) % 2)[..., None] == 1, 230, 25).astype(np.uint8).repeat(3, 2)
+        img = np.ascontiguousarray(img)                  # a fine checkerboard: a blur shows anywhere
+        frames.append((k / FPS, cv2.imencode(".jpg", img)[1].tobytes(), [], [face] if k < 15 else None))
+    with tempfile.TemporaryDirectory() as d:
+        store = ClipStore(d)
+        _, rel = store.new_file("cam", 0)
+        path = os.path.join(d, rel)
+        encode_segments([(frames, 0.0, 2.0, None)], FPS, path)
+        timeline = privacy.load_faces(path)
+        copy = privacy.blurred_copy(path, os.path.join(d, "tg.mp4"))
+
+        def read(p):
+            cap = cv2.VideoCapture(p)
+            out = []
+            while True:
+                got, img = cap.read()
+                if not got:
+                    break
+                out.append(img.astype(int))
+            cap.release()
+            return out
+
+        a, b = read(path), read(copy) if copy else []
+        n = min(len(a), len(b))
+        fx1, fy1, fx2, fy2 = int(0.45 * W), int(0.25 * H), int(0.55 * W), int(0.45 * H)
+        face_diff = np.mean([np.abs(a[k][fy1:fy2, fx1:fx2] - b[k][fy1:fy2, fx1:fx2]).mean() for k in range(3, 10)]) if n else 0
+        rest_diff = np.mean([np.abs(a[k][200:280, 20:120] - b[k][200:280, 20:120]).mean() for k in range(3, 10)]) if n else 99
+        whole_diff = np.mean([np.abs(a[k][200:280, 20:120] - b[k][200:280, 20:120]).mean() for k in range(20, 27)]) if n else 0
+        os.remove(privacy.faces_path(path))
+        no_faces = privacy.blurred_copy(path, os.path.join(d, "tg2.mp4"))
+        privacy.save_faces(path, timeline)
+        store.add({"id": "x", "startedAt": 0, "review": "pending", "file": rel})
+        store.delete("x")
+        left = os.path.exists(path) or os.path.exists(privacy.faces_path(path))
+    good = (timeline is not None and timeline[0][1] == [face] and timeline[-1][1] == privacy.WHOLE and n >= 28
+            and face_diff > 8 and rest_diff < 4 and whole_diff > 8 and no_faces is None and not left)
+    return check(ok, good, f"clip for Telegram: faces file {len(timeline or [])} entries; copy {n} frames, "
+                           f"face changed {face_diff:.1f}, elsewhere {rest_diff:.1f}, no faces known -> "
+                           f"whole picture {whole_diff:.1f}; no faces file -> {no_faces}; deleted with the clip: {not left}")
+
+
+def clip_access_log(ok):
+    """nvr/privacy.AccessLog: who opened, reviewed, deleted which clip; the same account opening the
+    same clip again within a minute is one entry; newest first; kept across a restart."""
+    import tempfile
+
+    from nvr import privacy
+    with tempfile.TemporaryDirectory() as d:
+        log = privacy.AccessLog(d)
+        clip = {"id": "c1", "cameraName": "Camera 1", "startedAt": 0}
+        t = 1_000_000.0
+        log.add("view", clip, "an", now=t)
+        log.add("view", clip, "an", now=t + 20)          # again within a minute: not logged
+        log.add("view", clip, "binh", now=t + 30)
+        log.add("review", clip, "binh", "confirmed", now=t + 40)
+        log.add("view", clip, "an", now=t + 200)         # later: logged
+        log.add("delete", clip, "", now=t + 300)         # no name sent: "unknown"
+        again = privacy.AccessLog(d).recent()
+    got = [(e["action"], e["user"]) for e in again]
+    good = (got == [("delete", "unknown"), ("view", "an"), ("review", "binh"), ("view", "binh"), ("view", "an")]
+            and again[0]["clip"].startswith("Camera 1") and again[2]["detail"] == "confirmed")
+    return check(ok, good, f"clip access log, newest first, after a restart: {got}")
 
 
 if __name__ == "__main__":

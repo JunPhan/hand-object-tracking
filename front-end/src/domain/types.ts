@@ -58,6 +58,19 @@ export type CameraPatch = Partial<NewCamera>;
 
 export type ClipReview = 'pending' | 'confirmed' | 'false_alarm';
 
+// One line of the server's clip access log (back-end/nvr/privacy.py): who opened,
+// reviewed or deleted which clip. The server has no sign-in yet, so `user` is the
+// account name this browser sent; "telegram:<name>" for a review from Telegram,
+// "system" for clips removed after the keeping time.
+export interface ClipAccess {
+  at: number; // ms
+  user: string;
+  action: 'view' | 'review' | 'delete';
+  clipId: string | null;
+  clip: string | null; // camera and start time: still readable once the clip is gone
+  detail: string | null; // the review given; why the system removed it
+}
+
 // An item picked up, followed by the server (back-end/tracking/follow.py):
 // held: in someone's hand now; placed: put down, where it still lies; gone:
 // carried out of the picture. returned / paid / lost: only in clips saved by

@@ -9,6 +9,7 @@ import { clipSummary, clipWords } from '../../domain/clips';
 import type { Clip, ClipReview } from '../../domain/types';
 import { useCan } from '../auth/authContext';
 import { useCameraRegistry } from '../cameras/cameraRegistryContext';
+import { ClipAccessDialog } from './ClipAccessDialog';
 import { ClipDetail } from './ClipDetail';
 import { formatBytes, formatClipTime, formatSeconds } from './clipFormat';
 import {
@@ -191,6 +192,8 @@ export function ClipsPage() {
   const { cameras } = useCameraRegistry();
   const canReview = useCan('clips.review');
   const canDelete = useCan('clips.delete');
+  const canAudit = useCan('clips.audit');
+  const [showAccess, setShowAccess] = useState(false);
   const [params, setParams] = useSearchParams();
   const [deleting, setDeleting] = useState<Clip | null>(null);
   const [ticked, setTicked] = useState<Set<string>>(() => new Set());
@@ -456,6 +459,11 @@ export function ClipsPage() {
             {notice}
           </span>
         )}
+        {canAudit && (
+          <Button variant="ghost" className="ml-auto px-2! py-1!" onClick={() => setShowAccess(true)}>
+            Access log
+          </Button>
+        )}
       </div>
 
       {library.error && <div className="px-4 py-3 text-[12px] text-alarm">{library.error}</div>}
@@ -585,6 +593,7 @@ export function ClipsPage() {
         </div>
       )}
 
+      {showAccess && <ClipAccessDialog onClose={() => setShowAccess(false)} />}
       {deleting && (
         <ConfirmDialog
           title="Delete clip"

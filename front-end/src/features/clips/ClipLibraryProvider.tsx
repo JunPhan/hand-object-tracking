@@ -72,6 +72,7 @@ export function ClipLibraryProvider({ children }: { children: ReactNode }) {
   const duplicates = useMemo(() => findDuplicates(clips), [clips]);
 
   const getBlob = useCallback((id: string) => appApi.clips.getBlob(id), []);
+  const accessLog = useCallback(() => appApi.clips.accessLog(), []);
 
   const value = useMemo(
     () => ({
@@ -83,9 +84,10 @@ export function ClipLibraryProvider({ children }: { children: ReactNode }) {
       review,
       remove,
       removeMany,
+      accessLog,
       duplicates,
     }),
-    [clips, loading, error, getBlob, review, remove, removeMany, duplicates],
+    [clips, loading, error, getBlob, review, remove, removeMany, accessLog, duplicates],
   );
   return <ClipLibraryContext.Provider value={value}>{children}</ClipLibraryContext.Provider>;
 }

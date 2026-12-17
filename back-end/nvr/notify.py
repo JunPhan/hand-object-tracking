@@ -47,6 +47,8 @@ from collections import defaultdict, deque
 import cv2
 import numpy as np
 
+from nvr import privacy
+
 KINDS = ("gone", "after_hours", "sensor", "system", "digest")
 CLIMATE = {"temperature": ("Nhiệt độ", "°C"), "humidity": ("Độ ẩm", "%")}   # sensor type -> (words, unit)
 
@@ -276,8 +278,9 @@ class Notifier:
         elif kind == "camera_status":
             self._camera_status(msg["cameraId"], msg["status"])
 
-    def on_item_events(self, worker, t, events, frame_jpeg, items):
-        """A camera's item events of one analysed frame (following's out["events"])."""
+    def on_item_events(self, worker, t, events, frame_jpeg, items, faces=None):
+        """A camera's item events of one analysed frame (following's out["events"]); faces: where the
+        faces are in that frame (privacy.faces_of; None: not known, the whole picture is blurred)."""
         name = worker.camera["name"]
         for ev in events:
             if ev["type"] in ("pick", "placed"):
@@ -291,7 +294,7 @@ class Notifier:
                             for ev in picks)
             text = (f"<b>Lấy đồ ngoài giờ</b>\n{html.escape(name)}, {time.strftime('%H:%M:%S', time.localtime(t))}: "
                     f"{html.escape(who)}")
-            self.send("after_hours", text, key=worker.id, photo=lambda: _drawn(frame_jpeg, items))
+            self.send("after_hours", text, key=worker.id, photo=lambda: _drawn(frame_jpeg, items, faces))
 
     def _clip_saved(self, clip):
         gone = [it for it in clip.get("items") or []
@@ -342,7 +345,7 @@ class Notifier:
         path = self.hub.clips.file_path(self.hub.clips.get(clip["id"]))
         end_ms = max((it.get("endOffsetMs") or 0) for it in gone)
         self.send("gone", text, key=clip["id"], cooldown=False,
-                  photo=lambda: _frame_at(path, end_ms - 1000), video=path, review=clip["id"])
+                  photo=lambda: privacy.blurred_frame_at(path, end_ms - 1000), video=path, review=clip["id"])
 
     def _sensor(self, ev):
         if ev.get("type") in CLIMATE:
@@ -354,8 +357,9 @@ class Notifier:
         worker = self.hub.workers.get(ev.get("cameraId")) if ev.get("cameraId") else None
         photo = None
         if worker is not None and worker.ring:
-            t, jpeg, items = worker.ring[-1]
-            photo = (lambda jpeg=jpeg, items=items: _drawn(jpeg, items))
+            f = worker.ring[-1]
+            jpeg, items, faces = f[1], f[2], f[3] if len(f) > 3 else None
+            photo = (lambda jpeg=jpeg, items=items, faces=faces: _drawn(jpeg, items, faces))
             text += f"\nCamera: {html.escape(worker.camera['name'])}"
         self.send("sensor", text, key=ev["sensorId"], photo=photo)
 
@@ -561,7 +565,12 @@ class Notifier:
     async def _sender(self):
         while True:
             targets, text, photo, video, review = await self.queue.get()
+            sent_video = None
             try:
+                # only a copy with the faces blurred leaves the server (nvr/privacy); none: picture or text
+                if video is not None and any(r["images"] for r in targets):
+                    sent_video = await asyncio.to_thread(privacy.blurred_copy, video)
+                video = sent_video
                 jpeg = None
                 if photo is not None and any(r["images"] for r in targets):
                     try:
@@ -577,6 +586,11 @@ class Notifier:
                 self.error = safe(e)
                 print(f"[notify] not sent: {safe(e)}")
             finally:
+                if sent_video:
+                    try:
+                        os.remove(sent_video)
+                    except OSError:
+                        pass
                 self.queue.task_done()
 
     def _deliver(self, r, text, jpeg, video, review, silent):
@@ -673,6 +687,8 @@ class Notifier:
                     who = q.get("from", {}).get("username") or q.get("from", {}).get("first_name") or "telegram"
                     try:
                         clip = self.hub.clips.review(parts[1], review, f"telegram:{who}")
+                        if getattr(self.hub, "access", None) is not None:
+                            self.hub.access.add("review", clip, f"telegram:{who}", review)
                         self.hub.broadcast({"type": "clip_changed", "clip": clip})
                         reply = "Đã ghi: " + ("Đúng" if review == "confirmed" else "Sai")
                         await asyncio.to_thread(self.tg.call, "editMessageReplyMarkup", chat_id=chat_id,
@@ -690,23 +706,13 @@ class Notifier:
 
 
 # ------------------------------------------------------------------ pictures
-def _drawn(jpeg, items):
-    """A display JPEG with the followed items drawn on it -> JPEG bytes."""
+def _drawn(jpeg, items, faces=None):
+    """A display JPEG, the faces blurred (None: not known where they are, the whole picture), the
+    followed items drawn on it -> JPEG bytes."""
     from tracking import following
     img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    privacy.blur(img, privacy.WHOLE if faces is None else faces)
     if items and following.enabled():
         img = following.draw_items(img, items)
     return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
 
-
-def _frame_at(path, ms):
-    """A frame of a clip file at ms (the last one when beyond) -> JPEG bytes, or None."""
-    cap = cv2.VideoCapture(path)
-    try:
-        n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        fps = cap.get(cv2.CAP_PROP_FPS) or 15
-        cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, min(n - 1, int(max(0, ms) / 1000 * fps))))
-        ok, img = cap.read()
-        return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes() if ok else None
-    finally:
-        cap.release()

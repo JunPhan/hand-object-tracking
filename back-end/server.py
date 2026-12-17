@@ -128,6 +128,7 @@ import torch  # noqa: E402
 import websockets  # noqa: E402
 
 from nvr import positions  # noqa: E402
+from nvr import privacy  # noqa: E402
 from nvr import timing_log  # noqa: E402
 from nvr.notify import Notifier, safe as safe_error  # noqa: E402
 from nvr.tone import auto_balance as tone_auto_balance  # noqa: E402
@@ -229,6 +230,7 @@ class Hub:
     def __init__(self, cameras, clips):
         self.cameras = cameras
         self.clips = clips
+        self.access = privacy.AccessLog(clips.data_dir)   # who opened, reviewed, deleted which clip
         self.workers = {}            # camera id -> CameraWorker
         self.notifier = None         # nvr/notify.Notifier (Telegram), set in main()
         self.joiner = ClipJoiner(self)   # one clip per item journey across cameras
@@ -305,7 +307,7 @@ class Hub:
             except Exception as e:  # noqa: BLE001  a notification must never stop the server
                 print(f"[notify] {safe_error(e)}")
 
-    def on_item_events(self, worker, t, events, jpeg, items):
+    def on_item_events(self, worker, t, events, jpeg, items, faces=None):
         """A camera's item events of one analysed frame (cameras.CameraWorker):
         to every browser (the Monitor's event log) and to the notifier."""
         for ev in events:
@@ -314,7 +316,7 @@ class Hub:
                                 "event": {k: ev.get(k) for k in ("t", "type", "item", "no", "person", "x", "y", "fromCamera")}})
         if self.notifier is not None:
             try:
-                self.notifier.on_item_events(worker, t, events, jpeg, items)
+                self.notifier.on_item_events(worker, t, events, jpeg, items, faces)
             except Exception as e:  # noqa: BLE001
                 print(f"[notify] {safe_error(e)}")
 
@@ -330,8 +332,10 @@ class Hub:
         self.broadcast({"type": "clip_saved", "clip": clip})
 
     async def expire_clips(self, keep_days):
+        before = {c["id"]: c for c in self.clips.all()}
         removed = await asyncio.to_thread(self.clips.expire, keep_days)
         for cid in removed:
+            self.access.add("delete", before.get(cid) or {"id": cid}, "system", f"older than {keep_days} days")
             self.broadcast({"type": "clip_deleted", "id": cid})
         if removed:
             print(f"[clips] removed {len(removed)} clip(s) older than {keep_days} days")
@@ -413,20 +417,27 @@ async def handle_request(hub, viewer, msg):
             clip = hub.clips.review(msg.get("id"), msg.get("review"), msg.get("reviewedBy"))
         except ValueError as e:
             raise RequestError(str(e))
+        hub.access.add("review", clip, msg.get("reviewedBy"), clip.get("review"))
         hub.broadcast({"type": "clip_changed", "clip": clip})
         return clip
     if kind == "delete_clip":
+        clip = hub.clips.get(msg.get("id"))
         if hub.clips.delete(msg.get("id")):
+            hub.access.add("delete", clip, msg.get("by"))
             hub.broadcast({"type": "clip_deleted", "id": msg.get("id")})
         return None
     if kind == "delete_clips":
         ids = msg.get("ids")
         if not isinstance(ids, list):
             raise RequestError("Send the ids of the clips to delete.")
+        before = {c["id"]: c for c in hub.clips.all()}
         deleted, kept = hub.clips.delete_many(ids)
         for cid in deleted:
+            hub.access.add("delete", before.get(cid) or {"id": cid}, msg.get("by"))
             hub.broadcast({"type": "clip_deleted", "id": cid})
         return {"deleted": deleted, "kept": kept}
+    if kind == "list_clip_access":
+        return hub.access.recent(int(msg.get("limit") or 500))
     if kind == "get_notify":
         return hub.notifier.view()
     if kind == "save_notify":
@@ -450,6 +461,7 @@ async def send_clip(hub, viewer, msg):
                                 "error": "The video file is missing on the server."})
         return
     data = await asyncio.to_thread(lambda: open(path, "rb").read())
+    hub.access.add("view", clip, msg.get("by"))
     await viewer.send.pair({"type": "reply", "requestId": msg["requestId"], "ok": True,
                             "data": {"size": len(data), "mimeType": clip["mimeType"]}}, data)
 

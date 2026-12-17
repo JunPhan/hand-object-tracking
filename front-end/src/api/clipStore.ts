@@ -1,6 +1,6 @@
 // Evidence clips. The detection server cuts and stores them (MP4 on its disk);
 // the browser lists, plays, reviews and deletes them.
-import type { Clip, ClipReview } from '../domain/types';
+import type { Clip, ClipAccess, ClipReview } from '../domain/types';
 
 export interface ClipStore {
   list(): Promise<Clip[]>; // newest first
@@ -9,4 +9,7 @@ export interface ClipStore {
   remove(id: string): Promise<void>; // metadata and video
   // Many at once (the day's cleanup); clips reviewed Correct are kept.
   removeMany(ids: string[]): Promise<{ deleted: string[]; kept: string[] }>;
+  // Who opened, reviewed, deleted which clip, newest first (Admin). Opening,
+  // reviewing and deleting send the account name, for this log.
+  accessLog(): Promise<ClipAccess[]>;
 }

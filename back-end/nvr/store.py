@@ -168,6 +168,15 @@ def public_camera(camera):
     return {**shown, "url": redact(camera["url"])}
 
 
+def _remove_clip_files(path):
+    """A clip's video and the faces file next to it (nvr/privacy)."""
+    for f in (path, os.path.splitext(path)[0] + ".faces.json"):
+        try:
+            os.remove(f)
+        except FileNotFoundError:
+            pass
+
+
 class ClipStore:
     """Evidence clips: metadata in clips.json, video under clips/."""
 
@@ -224,10 +233,7 @@ class ClipStore:
                 return False
             self.clips = [c for c in self.clips if c is not clip]
             _write_json(self.path, self.clips)
-        try:
-            os.remove(self.file_path(clip))
-        except FileNotFoundError:
-            pass
+        _remove_clip_files(self.file_path(clip))
         return True
 
     def delete_many(self, ids):
@@ -243,10 +249,7 @@ class ClipStore:
                 self.clips = [c for c in self.clips if id(c) not in drop]
                 _write_json(self.path, self.clips)
         for clip in gone:
-            try:
-                os.remove(self.file_path(clip))
-            except FileNotFoundError:
-                pass
+            _remove_clip_files(self.file_path(clip))
         return [c["id"] for c in gone], kept
 
     def expire(self, keep_days):

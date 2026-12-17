@@ -8,6 +8,7 @@ export type Permission =
   | 'clips.view'
   | 'clips.review'
   | 'clips.delete'
+  | 'clips.audit' // read who opened, reviewed, deleted which clip
   | 'cameras.view'
   | 'cameras.manage' // add, edit, delete cameras
   | 'sensors.view'
@@ -21,6 +22,7 @@ const GRANTS: Record<Permission, readonly Role[]> = {
   'clips.view': ['admin', 'operator', 'viewer'],
   'clips.review': ['admin', 'operator'],
   'clips.delete': ['admin'],
+  'clips.audit': ['admin'],
   'cameras.view': ['admin', 'operator', 'viewer'],
   'cameras.manage': ['admin'],
   'sensors.view': ['admin', 'operator', 'viewer'],

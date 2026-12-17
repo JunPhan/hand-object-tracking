@@ -49,7 +49,7 @@ import cv2
 import numpy as np
 
 from nvr.store import USB_PATTERN, encode_credentials, public_clip, redact
-from nvr import timing_log
+from nvr import privacy, timing_log
 from nvr.tone import Tone
 from pose import engine
 from tracking import following
@@ -64,6 +64,8 @@ READ_TIMEOUT_MS = 5000           # a stream silent this long is dropped and open
                                  # (was 8 s: the tile then stayed black 10-20 s per drop)
 ERROR_LOG_EVERY_S = 30.0         # an analysis error repeating every frame is printed this often
 BOXES_MAX_AGE_S = 1.0            # people's boxes older than this are not drawn on a newer picture
+FACES_MAX_AGE_S = 2.0            # older than this, where the faces are is not known: the whole picture
+                                 # is blurred in what goes to Telegram (nvr/privacy)
 SENSOR_PREROLL_S = 3.0           # a sensor clip starts this long before the trigger
 RING_KEEP_S = 10.0               # pre-roll on hand: sensor clips, and an item clip reaching back to the pick
 QUIET_S = 4.0                    # a clip ends once nothing has happened in it for this long ...
@@ -225,27 +227,32 @@ def encode_segments(segments, fps, path):
     """[(frames, start, end, caption)] -> one H.264 MP4, the segments one
     after the other, each (end - start) s at a constant fps (the newest frame
     at each moment, the followed items drawn on it, the caption, e.g. the
-    camera's name, in the corner). The picture size is the first segment's."""
+    camera's name, in the corner). The picture size is the first segment's.
+    Where the faces are at each moment goes next to it (privacy.save_faces):
+    a frame without faces known is blurred whole in what goes to Telegram."""
     def decode(f, caption):
         img = cv2.imdecode(np.frombuffer(f[1], np.uint8), cv2.IMREAD_COLOR)
+        faces = _fit_rects(f[3], img.shape[1], img.shape[0], w2, h2) if len(f) > 3 and f[3] is not None else None
         if len(f) > 2 and f[2]:
             img = following.draw_items(img, f[2])
         img = _fit(img, w2, h2)
-        return _caption(img, caption) if caption else img
+        return (_caption(img, caption) if caption else img), faces
 
     first = cv2.imdecode(np.frombuffer(segments[0][0][0][1], np.uint8), cv2.IMREAD_COLOR)
     h, w = first.shape[:2]
     w2, h2 = w - w % 2, h - h % 2
+    timeline = []                        # [[t in the clip, face boxes]] where they change
     container = av.open(path, mode="w", options={"movflags": "faststart"})
     try:
         stream = container.add_stream("libx264", rate=fps)
         stream.width, stream.height, stream.pix_fmt = w2, h2, "yuv420p"
         stream.options = {"crf": "26", "preset": "veryfast"}
         stream.codec_context.thread_count = 2   # the live cameras need the other cores
+        out_k = 0                        # frames written: the clip's own clock is out_k / fps
         for frames, start, end, caption in segments:
             n = max(1, int(round((end - start) * fps)))
             idx = max(0, bisect.bisect_right([f[0] for f in frames], start) - 1)
-            current = decode(frames[idx], caption)
+            current, faces = decode(frames[idx], caption)
             for k in range(n):
                 tk = start + k / fps
                 advanced = False
@@ -253,13 +260,33 @@ def encode_segments(segments, fps, path):
                     idx += 1
                     advanced = True
                 if advanced:
-                    current = decode(frames[idx], caption)
+                    current, faces = decode(frames[idx], caption)
+                shown = WHOLE if faces is None else faces
+                if not timeline or timeline[-1][1] != shown:
+                    timeline.append([round(out_k / fps, 3), shown])
                 for packet in stream.encode(av.VideoFrame.from_ndarray(current, format="bgr24")):
                     container.mux(packet)
+                out_k += 1
         for packet in stream.encode():
             container.mux(packet)
     finally:
         container.close()
+    try:
+        privacy.save_faces(path, timeline)
+    except OSError as e:                 # no faces file: the clip is not sent as a picture
+        print(f"[camera] faces of {os.path.basename(path)} not saved: {e}")
+
+
+WHOLE = privacy.WHOLE                    # faces not known: blur the whole picture
+
+
+def _fit_rects(rects, iw, ih, w, h):
+    """Normalized boxes of an iw x ih picture -> normalized boxes of it as _fit puts it in w x h."""
+    k = min(w / iw, h / ih)
+    nw, nh = max(1, round(iw * k)), max(1, round(ih * k))
+    x0, y0 = (w - nw) // 2, (h - nh) // 2
+    return [[round((x0 + x1 * nw) / w, 4), round((y0 + y1 * nh) / h, 4),
+             round((x0 + x2 * nw) / w, 4), round((y0 + y2 * nh) / h, 4)] for x1, y1, x2, y2 in rects]
 
 
 def _sight(f, ids):
@@ -516,20 +543,22 @@ class CameraWorker:
             # their state: where an item was put down stays true)
             boxes = latest["boxes"] if t - latest["t"] <= BOXES_MAX_AGE_S else []
             if kept.take(t):
-                self._feed(t, jpeg, items)
+                # where the faces are (a recent analysis), for what goes to Telegram; None: not known
+                faces = privacy.faces_of(latest["boxes"], w, h) if t - latest["t"] <= FACES_MAX_AGE_S else None
+                self._feed(t, jpeg, items, faces)
             self.hub.publish_frame(self.id, {"type": "camera_frame", "cameraId": self.id,
                                              "frameIndex": seq, "timestampMs": int(t * 1000),
                                              "boxes": boxes, "items": items}, jpeg)
 
-    def _feed(self, t, jpeg, items):
+    def _feed(self, t, jpeg, items, faces=None):
         """A frame on screen (up to clip_fps() of them) -> the ring (a clip's
-        pre-roll) and the clip being recorded."""
-        self.ring.append((t, jpeg, items))
+        pre-roll) and the clip being recorded: (t, jpeg, items, faces)."""
+        self.ring.append((t, jpeg, items, faces))
         while self.ring and self.ring[0][0] < t - RING_KEEP_S:
             self.ring.popleft()
         clip = self.clip
         if clip:
-            clip["frames"].append((t, jpeg, items))
+            clip["frames"].append((t, jpeg, items, faces))
             if clip["fixed_end"] is not None and t >= clip["fixed_end"]:
                 self._finish_clip()      # sensor clip: fixed length
 
@@ -604,7 +633,8 @@ class CameraWorker:
         items = out.get("items") or []
         if out.get("events"):            # the picture of that very moment, for the notification
             jpeg = await asyncio.to_thread(display_jpeg, frame)
-            self.hub.on_item_events(self, t, out["events"], jpeg, items)
+            self.hub.on_item_events(self, t, out["events"], jpeg, items,
+                                    privacy.faces_of(out["boxes"], frame.shape[1], frame.shape[0]))
         if getattr(engine.cfg, "debug_timing", False):
             for k, v in (("engine", t_b - t_a), ("items", t_c - t_b), ("frame age", now - t),
                          ("overlay lag", time.time() - t)):
@@ -785,7 +815,8 @@ def _excerpt(clip, a, b, ids):
     a, b = max(a, clip["start"]), min(b, clip["end"])
     if b - a < 0.5:
         return None
-    frames = [(f[0], f[1], [i for i in (f[2] if len(f) > 2 and f[2] else ()) if i["id"] in ids])
+    frames = [(f[0], f[1], [i for i in (f[2] if len(f) > 2 and f[2] else ()) if i["id"] in ids],
+               f[3] if len(f) > 3 else None)
               for f in clip["frames"] if a - 1.0 <= f[0] <= b]      # one before a: the picture at a
     items = {i: it for i, it in clip["items"].items() if i in ids}
     if not frames or not items:
