@@ -504,7 +504,7 @@ class ItemTracker:
                 self.follow.reopen(t, back, person, ev["side"] or it.hand, pt)
                 self.follow.held_at(it, ev["t"], pt, ev["box"])
                 return [self._event(t, "repick", person, item=it.id, point=[round(pt[0], 1), round(pt[1], 1)],
-                                    at=round(ev["t"], 2), by="hands23")]
+                                    at=round(ev["t"], 2), by="hands23", **_put_before(back))]
             it = Item(self._new_id(), person.tid, ev["side"] or "right", ev["t"], tuple(pt), True,
                       evidence=["hands23"], via_hands=True, hold_id=hold)
             person.items.append(it)
@@ -758,7 +758,7 @@ class ItemTracker:
         tr.tracker, tr.box = vt, tuple(box)     # the box that went on with the hand goes on
         tr.seen_at = (t, *tip)
         return [self._event(t, "repick", person, item=it.id, point=[round(tip[0], 1), round(tip[1], 1)],
-                            at=round(t, 2), by="box")]
+                            at=round(t, 2), by="box", **_put_before(tr))]
 
     def _follow_end(self, t, tr, how):
         """A followed item reached the end of its way: put down, or out of the picture."""
@@ -901,3 +901,9 @@ class ItemTracker:
     def _event(self, t, kind, person, **kw):
         return {"t": round(t, 2), "type": kind, "trackId": int(person.tid), **kw}
 
+
+def _put_before(tr):
+    """How the put-down a "repick" undoes was decided: the hand model never saw the hand let go (a rule
+    said put down), nothing new lay where it was let go, how long ago, by whom."""
+    return {"prevUnseen": bool(tr.put_unseen), "prevUnsure": bool(tr.place_unsure),
+            "prevT": None if tr.t_end is None else round(tr.t_end, 2), "prevTid": int(tr.person.tid)}

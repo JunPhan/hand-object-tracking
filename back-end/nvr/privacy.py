@@ -158,22 +158,30 @@ def blurred_copy(clip_path, out_path=None):
 
 
 def blurred_frame_at(clip_path, ms):
-    """A frame of the clip at ms (the last one when beyond), faces blurred -> JPEG bytes, or None."""
+    """A frame of the clip at ms (the last one when beyond), faces blurred -> JPEG bytes, or None.
+    The clip is decoded from its start, not sought: a seek lands on a nearby frame, and the face
+    boxes of one moment on the picture of another can miss the faces."""
+    import av
     timeline = load_faces(clip_path)
     if timeline is None:
         return None
-    cap = cv2.VideoCapture(clip_path)
+    want = max(0, ms) / 1000
+    img, t = None, 0.0
     try:
-        n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        fps = cap.get(cv2.CAP_PROP_FPS) or 15
-        k = max(0, min(n - 1, int(max(0, ms) / 1000 * fps)))
-        cap.set(cv2.CAP_PROP_POS_FRAMES, k)
-        ok, img = cap.read()
-        if not ok:
-            return None
-        return cv2.imencode(".jpg", blur(img, rects_at(timeline, k / fps)), [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
-    finally:
-        cap.release()
+        with av.open(clip_path) as src:
+            vin = src.streams.video[0]
+            rate = float(vin.average_rate or 15)
+            for k, frame in enumerate(src.decode(vin)):
+                tk = float(frame.time) if frame.time is not None else k / rate
+                if img is not None and tk > want:
+                    break
+                img, t = frame.to_ndarray(format="bgr24"), tk
+    except Exception as e:  # noqa: BLE001  no picture: the text still goes
+        print(f"[privacy] no picture from {os.path.basename(clip_path)}: {e}")
+        return None
+    if img is None:
+        return None
+    return cv2.imencode(".jpg", blur(img, rects_at(timeline, t)), [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
 
 
 # ------------------------------------------------------------------ who opened which clip

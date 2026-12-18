@@ -413,6 +413,8 @@ class SessionItems:
         # notifications only hear of the item's first pick
         out["eval_events"] = [{"t": ev["t"], "type": ev["type"], "item": ev.get("item"),
                                "person": self._gid(ev["trackId"]),
+                               "info": ";".join(f"{k}={ev[k]}" for k in ("by", "prevUnseen", "prevUnsure", "prevT")
+                                                if ev.get(k) is not None),
                                "x": None if "point" not in ev else round(ev["point"][0] / sw, 4),
                                "y": None if "point" not in ev else round(ev["point"][1] / sh, 4)}
                               for ev in shown if ev["type"] in ("pick", "pick?", "repick", "placed",

@@ -265,12 +265,12 @@ async def run(a, videos, names):
     os.makedirs(out_dir, exist_ok=True)          # no clip made (a short or quiet video): not there yet
     with open(os.path.join(out_dir, "events.csv"), "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
-        w.writerow(["time_s", "camera", "type", "item", "person", "x", "y"])
+        w.writerow(["time_s", "camera", "type", "item", "person", "x", "y", "info"])
         for ev in events:
             person = ids.final_person(ev["person"]) if ev["person"] is not None else None
             w.writerow([round(ev["t"] - t0, 2), ev["camera"], ev["type"], ids.final_item(ev["item"]),
                         "" if person is None else person, "" if ev["x"] is None else ev["x"],
-                        "" if ev["y"] is None else ev["y"]])
+                        "" if ev["y"] is None else ev["y"], ev.get("info") or ""])
     print(f"clips and events.csv: {out_dir}")
 
 
